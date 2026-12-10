@@ -1,0 +1,15 @@
+[package]
+name = "dgn-burner"
+version = "0.1.0"
+edition = "2021"
+description = "Burns whatever native coins are sent to it. No owner, no withdraw."
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+cosmwasm-std = { workspace = true }
+serde = { workspace = true }
+
+[dev-dependencies]
+cw-multi-test = { workspace = true }

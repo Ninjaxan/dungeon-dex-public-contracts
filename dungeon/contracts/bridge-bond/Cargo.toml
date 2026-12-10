@@ -1,0 +1,29 @@
+[package]
+name = "bridge-bond"
+version = "0.1.0"
+edition = "2021"
+description = "Level-3 economic-security tier for the Dungeon BTC bridge: federation $DGN bond + collateralized cap (+ fraud-proof slashing, next increment)."
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+backtraces = ["cosmwasm-std/backtraces"]
+library = []
+
+[dependencies]
+cosmwasm-std    = { workspace = true }
+cosmwasm-schema = { workspace = true }
+cw-storage-plus = { workspace = true }
+cw2             = { workspace = true }
+schemars        = { workspace = true }
+serde           = { workspace = true }
+thiserror       = { workspace = true }
+sha2            = { version = "0.10", default-features = false }
+hex             = { version = "0.4", default-features = false, features = ["alloc"] }
+# SPV light client: its entry points are feature-gated, so we reuse its query
+# message + response types for fraud-proof BTC tx-inclusion verification.
+btc-spv-light-client = { path = "../btc-spv-light-client", features = ["library"] }
+
+[dev-dependencies]
+cw-multi-test = { workspace = true }

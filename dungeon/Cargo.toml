@@ -1,0 +1,32 @@
+[workspace]
+members = [
+    "contracts/router",
+    "contracts/bridge-bond",
+    "contracts/btc-spv-light-client",
+    "contracts/wbtc-mint",
+    "contracts/dgn-burner",
+]
+resolver = "2"
+
+[workspace.dependencies]
+cosmwasm-std = "1.5"
+cosmwasm-schema = "1.5"
+cw-storage-plus = "1.2"
+cw2 = "1.1"
+cw-utils = "1.0"
+schemars = "0.8"
+serde = { version = "1.0", default-features = false, features = ["derive"] }
+thiserror = "1.0"
+cw-multi-test = { version = "0.20", features = ["cosmwasm_1_4"] }
+
+[profile.release]
+# wasmd 0.60.8 caps a function at 100 locals; opt-level 3 exceeds it, "s" fits
+opt-level = "s"
+debug = false
+rpath = false
+lto = true
+debug-assertions = false
+codegen-units = 1
+panic = "abort"
+incremental = false
+overflow-checks = true

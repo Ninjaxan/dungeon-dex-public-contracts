@@ -1,0 +1,31 @@
+[package]
+name = "btc-spv-light-client"
+version = "0.1.1"
+edition = "2021"
+description = "Bitcoin SPV light client for dungeon-1 — verifies BTC headers + tx Merkle proofs to back trustless wBTC mint/burn (Dungeon IBC v3 / BTC bridge)"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+backtraces = ["cosmwasm-std/backtraces"]
+library = []
+
+[dependencies]
+cosmwasm-std       = { workspace = true }
+cosmwasm-schema    = { workspace = true }
+cw-storage-plus    = { workspace = true }
+cw2                = { workspace = true }
+schemars           = { workspace = true }
+serde              = { workspace = true }
+thiserror          = { workspace = true }
+# sha256 inside wasm — cosmwasm provides Api::sha256-equivalent only for some
+# things; we use the `sha2` crate for the double-SHA256 of BTC headers since
+# the API surface lacks it directly. `sha2` is wasm-friendly + no_std capable.
+sha2               = { version = "0.10", default-features = false }
+hex                = { version = "0.4", default-features = false, features = ["alloc"] }
+# 256-bit unsigned arithmetic for cumulative chain work.
+primitive-types    = { version = "0.12", default-features = false }
+
+[dev-dependencies]
+cw-multi-test      = { workspace = true }

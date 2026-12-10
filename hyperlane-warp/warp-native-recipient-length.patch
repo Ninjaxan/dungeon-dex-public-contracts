@@ -1,0 +1,68 @@
+diff --git a/contracts/warp/native/Cargo.toml b/contracts/warp/native/Cargo.toml
+index 059eb36..5ee0742 100644
+--- a/contracts/warp/native/Cargo.toml
++++ b/contracts/warp/native/Cargo.toml
+@@ -1,6 +1,6 @@
+ [package]
+ name = "hpl-warp-native"
+-version.workspace = true
++version = "0.0.8"
+ authors.workspace = true
+ edition.workspace = true
+ license.workspace = true
+diff --git a/contracts/warp/native/src/contract.rs b/contracts/warp/native/src/contract.rs
+index ef6c234..74b3c54 100644
+--- a/contracts/warp/native/src/contract.rs
++++ b/contracts/warp/native/src/contract.rs
+@@ -205,6 +205,10 @@ fn transfer_remote(
+     hook: Option<String>,
+     metadata: Option<HexBinary>,
+ ) -> Result<Response, ContractError> {
++    // The body is recipient || amount, read by position on the other chain. A longer
++    // recipient would let the sender forge the amount, so it must be exactly 32 bytes.
++    ensure!(recipient.len() == 32, ContractError::WrongLength);
++
+     let token = TOKEN.load(deps.storage)?;
+     let mode = MODE.load(deps.storage)?;
+     let mailbox = MAILBOX.load(deps.storage)?;
+@@ -530,6 +534,40 @@ mod test {
+         }
+     }
+ 
++    // Replays the 2026-11-07 dungeon-1 exploit: amount 1 with a 64-byte recipient whose
++    // second word is the forged amount. Also rejects other lengths that aren't 32.
++    #[rstest]
++    #[case("00000000000000000000000099ca98eb21caa52df59a4d67696fffc43bd810cc000000000000000000000000000000000000000000000000000009184e71a600")]
++    #[case("99ca98eb21caa52df59a4d67696fffc43bd810cc")]
++    #[case("00000000000000000000000099ca98eb21caa52df59a4d67696fffc43bd810cc00")]
++    #[case("")]
++    fn test_transfer_remote_rejects_recipient_not_32_bytes(mut deps: TestDeps, #[case] hex: &str) {
++        set_route(
++            deps.as_mut().storage,
++            &addr(OWNER),
++            DomainRouteSet {
++                domain: 1,
++                route: Some(gen_bz(32)),
++            },
++        )
++        .unwrap();
++
++        let err = execute(
++            deps.as_mut(),
++            mock_env(),
++            mock_info(addr("sender").as_str(), &[coin(1, DENOM)]),
++            ExecuteMsg::TransferRemote {
++                dest_domain: 1,
++                recipient: HexBinary::from_hex(hex).unwrap(),
++                amount: Uint128::new(1),
++                hook: None,
++                metadata: None,
++            },
++        )
++        .unwrap_err();
++        assert_eq!(err, ContractError::WrongLength);
++    }
++
+     #[rstest]
+     #[case(1, gen_bz(32), gen_bz(32), vec![coin(100, DENOM)], Some(CUSTOM_HOOK), None)]
+     #[case(1, gen_bz(32), gen_bz(32), vec![coin(100, DENOM), coin(100, "uatom")], None, Some(gen_bz(100)))]

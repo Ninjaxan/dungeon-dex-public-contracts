@@ -1,0 +1,5 @@
+target/
+artifacts/
+*.wasm
+.env
+.env.*
