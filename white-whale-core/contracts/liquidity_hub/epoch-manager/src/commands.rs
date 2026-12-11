@@ -1,4 +1,4 @@
-use cosmwasm_std::{Api, DepsMut, Env, MessageInfo, Response, SubMsg};
+use cosmwasm_std::{Api, DepsMut, Env, MessageInfo, Reply, Response, SubMsg, SubMsgResult};
 
 use white_whale_std::epoch_manager::epoch_manager::EpochConfig;
 use white_whale_std::epoch_manager::hooks::EpochChangedHookMsg;
@@ -24,6 +24,13 @@ pub(crate) fn remove_hook(
 ) -> Result<Response, ContractError> {
     Ok(HOOKS.execute_remove_hook(&ADMIN, deps, info, api.addr_validate(contract_addr)?)?)
 }
+
+/// Reply id for epoch hooks.
+pub const HOOK_REPLY_ID: u64 = 1;
+/// Gas each hook may burn. A hook that errors or runs out is recorded and skipped, so one bad hook
+/// can't stop epochs (audit 2026-12-11).
+/// ponytail: fixed cap, raise it (or make it config) if a real hook needs more.
+pub const HOOK_GAS_LIMIT: u64 = 10_000_000;
 
 /// Creates a new epoch.
 pub fn create_epoch(deps: DepsMut, env: Env) -> Result<Response, ContractError> {
@@ -55,7 +62,7 @@ pub fn create_epoch(deps: DepsMut, env: Env) -> Result<Response, ContractError> 
             current_epoch: current_epoch.clone(),
         }
         .into_cosmos_msg(hook)
-        .map(SubMsg::new)
+        .map(|msg| SubMsg::reply_on_error(msg, HOOK_REPLY_ID).with_gas_limit(HOOK_GAS_LIMIT))
     })?;
 
     Ok(Response::default()
@@ -95,4 +102,15 @@ pub fn update_config(
             epoch_config.unwrap_or(config.epoch_config).to_string(),
         ),
     ]))
+}
+
+/// Records a failed hook without rolling back the epoch.
+pub fn hook_reply(msg: Reply) -> Result<Response, ContractError> {
+    match msg.result {
+        SubMsgResult::Err(err) => Ok(Response::default().add_attributes(vec![
+            ("action", "epoch_hook_failed".to_string()),
+            ("error", err),
+        ])),
+        SubMsgResult::Ok(_) => Ok(Response::default()),
+    }
 }

@@ -215,7 +215,7 @@
                 "minimum": 0.0
               },
               "max_flow_start_time_buffer": {
-                "description": "The new maximum start time buffer for a new flow (in seconds).\n\nIf unspecified, the flow start buffer will not change.",
+                "description": "The new maximum start buffer for a new flow, in EPOCHS (stored as `max_flow_epoch_buffer`). The field name is kept for wire compatibility; it is not seconds.\n\nIf unspecified, the flow start buffer will not change.",
                 "type": [
                   "integer",
                   "null"

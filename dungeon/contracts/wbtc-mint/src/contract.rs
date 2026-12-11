@@ -27,7 +27,8 @@ use crate::state::{
     INCIDENT_WITHDRAWAL_CLEANUP_20260802, MINTED_TODAY_SAT, MINT_DAY_UTC,
     LEGACY_WITHDRAWAL_REPAIR_20260809,
     VAULT_CHANGE_DENYLIST_20260804,
-    ONE_SHOT_SURPLUS_RECOVERY_20260725, PAUSED, PROCESSED_OUTPOINTS, PROCESSED_TXS,
+    ONE_SHOT_SURPLUS_RECOVERY_20260725, PAUSED, PAYOUT_COMMITMENTS, PROCESSED_OUTPOINTS,
+    PROCESSED_TXS,
     REDEEM_ALLOWANCE, REDEEM_GATED, SECURITY_MIGRATION_COMPLETE, TOTAL_MINTED_SAT, WITHDRAWALS,
     WITHDRAWAL_SEQ, WITHDRAWN_TODAY_SAT, WITHDRAW_DAY_UTC,
 };
@@ -204,6 +205,9 @@ pub fn execute(
             position_bits,
             block_height,
         ),
+        ExecuteMsg::CommitWithdrawalPayout { id, raw_tx_hex } => {
+            exec_commit_payout(deps, env, info, id, raw_tx_hex)
+        }
         ExecuteMsg::CancelWithdrawal { id } => exec_cancel_withdrawal(deps, env, info, id),
         ExecuteMsg::FreezeWithdrawal { id } => exec_freeze_withdrawal(deps, env, info, id),
         ExecuteMsg::UnfreezeWithdrawal { id } => exec_unfreeze_withdrawal(deps, info, id),
@@ -311,7 +315,11 @@ fn exec_mint(
     }
     // Withdrawal payouts also pay custody change to deposit_script. Never mint
     // from a tx already recorded as fulfilling a withdrawal.
-    if FULFILLED_BTC_TXIDS.has(deps.storage, tx_id_hex.clone()) {
+    // Committed (pre-broadcast) payouts are rejected too, so the change of an
+    // in-flight withdrawal cannot be minted before MarkWithdrawalFulfilled.
+    if FULFILLED_BTC_TXIDS.has(deps.storage, tx_id_hex.clone())
+        || PAYOUT_COMMITMENTS.has(deps.storage, tx_id_hex.clone())
+    {
         return Err(ContractError::TxAlreadyProcessed { tx_id: tx_id_hex });
     }
 
@@ -497,6 +505,7 @@ fn exec_burn(
     // addresses with a documented deposit may withdraw, and only up to what
     // they deposited. This is what stops ~17.6M sat of forged claims racing
     // genuine depositors for a 19.5M sat vault.
+    let mut allowance_consumed_sat = 0u64;
     if REDEEM_GATED.may_load(deps.storage)?.unwrap_or(false) {
         let allowance = REDEEM_ALLOWANCE
             .may_load(deps.storage, &info.sender)?
@@ -508,6 +517,7 @@ fn exec_burn(
             });
         }
         REDEEM_ALLOWANCE.save(deps.storage, &info.sender, &(allowance - amount_sat))?;
+        allowance_consumed_sat = amount_sat;
     }
 
     // Parse the real Bitcoin address and derive its canonical scriptPubKey.
@@ -563,6 +573,8 @@ fn exec_burn(
         } else {
             None
         },
+        payout_txid: None,
+        allowance_consumed_sat,
     };
     WITHDRAWALS.save(deps.storage, id, &withdrawal)?;
     WITHDRAW_DAY_UTC.save(deps.storage, &day)?;
@@ -637,6 +649,16 @@ fn exec_mark_fulfilled(
     })?;
     let parsed = parse_tx(&raw)?;
     let tx_id_hex = hex::encode(parsed.txid);
+
+    // Only the payout committed before broadcast may settle this request. This
+    // kills replay of an older Bitcoin payment with the same address + amount.
+    match w.payout_txid.as_deref() {
+        None => return Err(ContractError::PayoutNotCommitted { id }),
+        Some(c) if c != tx_id_hex => {
+            return Err(ContractError::PayoutTxidMismatch { id, txid: tx_id_hex })
+        }
+        Some(_) => {}
+    }
 
     // A given BTC payment fulfills at most one withdrawal.
     if let Some(other) = FULFILLED_BTC_TXIDS.may_load(deps.storage, tx_id_hex.clone())? {
@@ -718,6 +740,87 @@ fn exec_mark_fulfilled(
         .add_attribute("btc_txid", tx_id_hex)
         .add_attribute("amount_sat", w.amount_sat.to_string())
         .add_attribute("burner", w.burner.to_string()))
+}
+
+/// Pre-broadcast payout commitment (audit F-cfa56e1e35 / F-07d21aa5dd /
+/// F-bd04ba51fd). The authorized signing workflow registers the exact payout
+/// tx BEFORE broadcasting it. Outputs are validated here, so a committed txid
+/// is always a well-formed payout of this withdrawal.
+///
+/// ponytail: one commitment per withdrawal, immutable. A stuck tx that needs an
+/// RBF replacement requires a migration; add a guarded re-commit if that bites.
+fn exec_commit_payout(
+    deps: DepsMut,
+    env: Env,
+    info: MessageInfo,
+    id: u64,
+    raw_tx_hex: String,
+) -> Result<Response<TokenFactoryMsg>, ContractError> {
+    let cfg = CONFIG.load(deps.storage)?;
+    if info.sender != cfg.fulfiller && info.sender != cfg.admin {
+        return Err(ContractError::Unauthorized {});
+    }
+    let mut w = WITHDRAWALS
+        .may_load(deps.storage, id)?
+        .ok_or(ContractError::WithdrawalNotFound { id })?;
+    if w.status != WithdrawalStatus::Pending {
+        return Err(ContractError::WithdrawalNotPending {
+            id,
+            status: format!("{:?}", w.status),
+        });
+    }
+    // Only after the challenge window: from then on the request can no longer
+    // be frozen or cancelled, so a commitment never outlives its withdrawal.
+    if let Some(unlock_at) = w.unlock_at {
+        if env.block.time < unlock_at {
+            return Err(ContractError::WithdrawalInChallengeWindow {
+                id,
+                now: env.block.time.seconds(),
+                unlock_at: unlock_at.seconds(),
+            });
+        }
+    }
+    if w.payout_txid.is_some() {
+        return Err(ContractError::PayoutAlreadyCommitted { id });
+    }
+    let raw = hex::decode(raw_tx_hex.trim()).map_err(|e| ContractError::InvalidTx {
+        reason: format!("hex decode: {}", e),
+    })?;
+    let parsed = parse_tx(&raw)?;
+    let tx_id_hex = hex::encode(parsed.txid);
+    if FULFILLED_BTC_TXIDS.has(deps.storage, tx_id_hex.clone())
+        || PAYOUT_COMMITMENTS.has(deps.storage, tx_id_hex.clone())
+    {
+        return Err(ContractError::BtcTxidAlreadyUsed { txid: tx_id_hex });
+    }
+    let custody_script = hex::decode(&cfg.deposit_script_hex).map_err(|e| {
+        ContractError::Std(cosmwasm_std::StdError::generic_err(format!(
+            "deposit_script_hex (stored) invalid: {}",
+            e
+        )))
+    })?;
+    let dest_script = hex::decode(&w.btc_destination_script).map_err(|e| {
+        ContractError::InvalidDestinationScript {
+            reason: format!("stored hex: {e}"),
+        }
+    })?;
+    validate_withdrawal_outputs(
+        &parsed.outputs,
+        &dest_script,
+        &custody_script,
+        w.amount_sat,
+        cfg.max_withdrawal_fee_sat,
+    )?;
+
+    w.payout_txid = Some(tx_id_hex.clone());
+    WITHDRAWALS.save(deps.storage, id, &w)?;
+    PAYOUT_COMMITMENTS.save(deps.storage, tx_id_hex.clone(), &id)?;
+    deny_withdrawal_change_as_deposits(deps.storage, &tx_id_hex, &parsed.outputs, &custody_script)?;
+
+    Ok(Response::new()
+        .add_attribute("action", "commit_withdrawal_payout")
+        .add_attribute("withdrawal_id", id.to_string())
+        .add_attribute("btc_txid", tx_id_hex))
 }
 
 /// Withdrawal change returns to `custody_script` — the same script mint treats
@@ -856,8 +959,10 @@ fn exec_cancel_withdrawal(
     // cannot burn them again — made whole in tokens, silently locked out in
     // allowance (audit F7). Saturating: an allowance raised by the admin since
     // the burn must never be reduced by a refund.
-    if REDEEM_GATED.may_load(deps.storage)?.unwrap_or(false) {
-        credit_redeem_allowance(deps.storage, &w.burner, w.amount_sat)?;
+    // Restore exactly what the burn consumed (recorded on the withdrawal), never
+    // inferred from the gate's CURRENT state (audit F-5a3040bb1d).
+    if w.allowance_consumed_sat > 0 {
+        credit_redeem_allowance(deps.storage, &w.burner, w.allowance_consumed_sat)?;
     }
     let total = TOTAL_MINTED_SAT.load(deps.storage)?;
     let new_total = total
@@ -1199,10 +1304,11 @@ pub fn query(deps: Deps, env: Env, msg: QueryMsg) -> StdResult<Binary> {
             })
         }
         QueryMsg::IsFulfilledTxid { btc_txid } => {
-            let withdrawal_id = FULFILLED_BTC_TXIDS.may_load(deps.storage, btc_txid)?;
+            let withdrawal_id = FULFILLED_BTC_TXIDS.may_load(deps.storage, btc_txid.clone())?;
             to_json_binary(&IsFulfilledTxidResponse {
                 fulfilled: withdrawal_id.is_some(),
                 withdrawal_id,
+                committed_withdrawal_id: PAYOUT_COMMITMENTS.may_load(deps.storage, btc_txid)?,
             })
         }
         QueryMsg::Withdrawal { id } => to_json_binary(&WithdrawalResponse {
@@ -1453,6 +1559,8 @@ pub fn migrate(
                     status: old.status,
                     btc_txid: old.btc_txid,
                     unlock_at: None,
+                    payout_txid: None,
+                    allowance_consumed_sat: 0,
                 },
             )?;
         }
@@ -3252,6 +3360,8 @@ mod tests {
             status: WithdrawalStatus::Frozen,
             btc_txid: None,
             unlock_at: None,
+            payout_txid: None,
+            allowance_consumed_sat: 0,
         };
         WITHDRAWALS
             .save(
@@ -3494,6 +3604,8 @@ mod tests {
                     status: WithdrawalStatus::Fulfilled,
                     btc_txid: Some(INCIDENT_PAID_TXID_CORRUPT_INTERNAL.to_string()),
                     unlock_at: None,
+                    payout_txid: None,
+                    allowance_consumed_sat: 0,
                 },
             )
             .unwrap();
@@ -3562,5 +3674,122 @@ mod tests {
         assert!(res2.attributes.iter().any(|a| {
             a.key == "vault_change_denylist_20260804" && a.value == "already_done"
         }));
+    }
+
+    // ── Audit 2026-12-11: pre-broadcast payout commitment ───────────────
+    const BASE_CUSTODY: &str = "00140000000000000000000000000000000000000000";
+
+    /// Legacy tx: one input `prev`, outputs (value, script_hex).
+    fn payout_tx(prev: u8, outs: &[(u64, &str)]) -> String {
+        let mut v = vec![1u8, 0, 0, 0, 1];
+        v.extend_from_slice(&[prev; 32]);
+        v.extend_from_slice(&0u32.to_le_bytes());
+        v.push(0);
+        v.extend_from_slice(&[0xff; 4]);
+        v.push(outs.len() as u8);
+        for (val, spk) in outs {
+            let spk = hex::decode(spk).unwrap();
+            v.extend_from_slice(&val.to_le_bytes());
+            v.push(spk.len() as u8);
+            v.extend_from_slice(&spk);
+        }
+        v.extend_from_slice(&[0; 4]);
+        hex::encode(v)
+    }
+
+    fn commit(deps: DepsMut, env: Env, id: u64, tx: &str) -> Result<Response<TokenFactoryMsg>, ContractError> {
+        execute(
+            deps,
+            env,
+            mock_info("admin", &[]),
+            ExecuteMsg::CommitWithdrawalPayout { id, raw_tx_hex: tx.into() },
+        )
+    }
+
+    #[test]
+    fn committed_payout_change_cannot_be_minted() {
+        let mut deps = mock_dependencies();
+        instantiate(deps.as_mut(), mock_env(), mock_info("admin", &[]), base_init()).unwrap();
+        let id = do_burn(deps.as_mut(), "alice", 5000);
+        let tx = payout_tx(0x01, &[(5000, DEST_SCRIPT), (40_000, BASE_CUSTODY)]);
+        commit(deps.as_mut(), mock_env(), id, &tx).unwrap();
+        // Before any MarkWithdrawalFulfilled, the change output is unmintable.
+        let mint = ExecuteMsg::MintFromDeposit {
+            ticket_id: "t".into(),
+            raw_tx_hex: tx,
+            merkle_proof: vec![],
+            position_bits: 0,
+            block_height: 1,
+            vout: 1,
+            amount_sat: 40_000,
+            recipient: "mallory".into(),
+        };
+        let res = execute(deps.as_mut(), mock_env(), mock_info("admin", &[]), mint);
+        assert!(matches!(res, Err(ContractError::TxAlreadyProcessed { .. })), "{res:?}");
+    }
+
+    #[test]
+    fn commit_rejects_invalid_outputs_and_double_commit() {
+        let mut deps = mock_dependencies();
+        instantiate(deps.as_mut(), mock_env(), mock_info("admin", &[]), base_init()).unwrap();
+        let id = do_burn(deps.as_mut(), "alice", 5000);
+        let theft = payout_tx(0x01, &[(5000, DEST_SCRIPT), (40_000, RECIP)]);
+        assert!(matches!(
+            commit(deps.as_mut(), mock_env(), id, &theft),
+            Err(ContractError::OutputToUnknownScript {})
+        ));
+        assert!(matches!(
+            execute(
+                deps.as_mut(),
+                mock_env(),
+                mock_info("rando", &[]),
+                ExecuteMsg::CommitWithdrawalPayout {
+                    id,
+                    raw_tx_hex: payout_tx(0x01, &[(5000, DEST_SCRIPT)]),
+                },
+            ),
+            Err(ContractError::Unauthorized {})
+        ));
+        commit(deps.as_mut(), mock_env(), id, &payout_tx(0x01, &[(5000, DEST_SCRIPT)])).unwrap();
+        assert!(matches!(
+            commit(deps.as_mut(), mock_env(), id, &payout_tx(0x02, &[(5000, DEST_SCRIPT)])),
+            Err(ContractError::PayoutAlreadyCommitted { .. })
+        ));
+    }
+
+    #[test]
+    fn fulfillment_only_accepts_the_committed_txid() {
+        let mut deps = mock_dependencies();
+        instantiate(deps.as_mut(), mock_env(), mock_info("admin", &[]), base_init()).unwrap();
+        let id = do_burn(deps.as_mut(), "alice", 5000);
+        // A historical payment to the same address + amount cannot settle it.
+        let historical = payout_tx(0x09, &[(5000, DEST_SCRIPT)]);
+        assert!(matches!(
+            exec_mark_fulfilled(deps.as_mut(), mock_env(), id, historical.clone(), vec![], 0, 1),
+            Err(ContractError::PayoutNotCommitted { .. })
+        ));
+        commit(deps.as_mut(), mock_env(), id, &payout_tx(0x01, &[(5000, DEST_SCRIPT)])).unwrap();
+        assert!(matches!(
+            exec_mark_fulfilled(deps.as_mut(), mock_env(), id, historical, vec![], 0, 1),
+            Err(ContractError::PayoutTxidMismatch { .. })
+        ));
+    }
+
+    #[test]
+    fn cancel_restores_only_the_allowance_the_burn_consumed() {
+        let mut deps = mock_dependencies();
+        init_with_window(deps.as_mut());
+        // Burn while ungated (consumes nothing), then the gate turns on.
+        let id = do_burn(deps.as_mut(), "mallory", 5000);
+        REDEEM_GATED.save(deps.as_mut().storage, &true).unwrap();
+        exec_cancel_withdrawal(deps.as_mut(), mock_env(), mock_info("admin", &[]), id).unwrap();
+        assert_eq!(
+            REDEEM_ALLOWANCE
+                .may_load(deps.as_ref().storage, &Addr::unchecked("mallory"))
+                .unwrap()
+                .unwrap_or(0),
+            0,
+            "a pre-gate burn must not turn into a gated claim on cancel"
+        );
     }
 }

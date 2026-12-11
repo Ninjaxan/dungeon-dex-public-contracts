@@ -26,6 +26,9 @@ pub enum ContractError {
     #[error("Pair had no incentive associated with it")]
     MissingIncentive { pair_address: String },
 
+    #[error("Another deposit is already in progress")]
+    DepositInProgress {},
+
     #[error("Unknown reply id {id}")]
     UnknownReplyId { id: u64 },
 

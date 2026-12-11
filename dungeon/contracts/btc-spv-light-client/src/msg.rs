@@ -15,6 +15,15 @@ pub struct InstantiateMsg {
     /// leaving this unset is how the 2026-08-01 forged-header window opened.
     /// Change later only via migrate (`MigrateMsg::submitter`).
     pub submitter: String,
+    /// The `min(10, genesis_height)` headers immediately preceding the anchor,
+    /// oldest first. Each must hash-link into the next (and the last into the
+    /// anchor), so their timestamps are authenticated by the anchor and the
+    /// first descendants get Bitcoin's exact 11-block median-time-past.
+    #[serde(default)]
+    pub prior_headers: Vec<BtcHeader>,
+    /// Admin allowed to `Rollback` and to change `submitter` on migrate.
+    #[serde(default)]
+    pub owner: Option<String>,
 }
 
 #[cw_serde]
@@ -23,6 +32,26 @@ pub enum ExecuteMsg {
     /// Atomic — if any header is invalid, the whole batch is rejected and the
     /// chain stays at its previous tip. Empty batches are rejected.
     SubmitHeaders { headers: Vec<BtcHeader> },
+    /// OWNER only: drop every header above `to_height` so the relayer can
+    /// replay the best chain after a Bitcoin reorg orphaned the stored tip.
+    /// Replayed headers go through the full `SubmitHeaders` consensus checks.
+    /// `to_height` may not go below the current difficulty epoch start (use a
+    /// migrate with `trusted_checkpoint` for that).
+    Rollback { to_height: u32 },
+}
+
+/// A block the operator has independently verified to be on Bitcoin's best
+/// chain. Its hash commits to its difficulty bits, so the epoch state is
+/// derived from it instead of from whatever header happens to be stored.
+#[cw_serde]
+pub struct TrustedCheckpoint {
+    /// Must be a retarget boundary (height % 2016 == 0) already stored.
+    pub height: u32,
+    /// Block hash in display (explorer) order.
+    pub block_hash_display: String,
+    /// The `min(10, height)` headers preceding it, oldest first, hash-linked
+    /// into the checkpoint. Replaces whatever is stored at those heights.
+    pub prior_headers: Vec<BtcHeader>,
 }
 
 #[cw_serde]
@@ -46,6 +75,12 @@ pub struct MigrateMsg {
     /// `None` leaves the current value unchanged.
     #[serde(default)]
     pub owner: Option<String>,
+
+    /// Required whenever consensus hardening is (re)activated or `rewind_to`
+    /// is used: the chain is rewound to this independently trusted checkpoint
+    /// and every later header must be replayed through `SubmitHeaders`.
+    #[serde(default)]
+    pub trusted_checkpoint: Option<TrustedCheckpoint>,
 }
 
 #[cw_serde]

@@ -35,4 +35,7 @@ pub enum ContractError {
 
     #[error("Reply state missing — pipeline corrupted")]
     ReplyStateMissing,
+
+    #[error("Operation {idx}: offer and ask denom must differ")]
+    SameDenomHop { idx: usize },
 }

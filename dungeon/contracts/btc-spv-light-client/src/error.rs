@@ -59,4 +59,16 @@ pub enum ContractError {
 
     #[error("merkle proof invalid (computed root != header.merkle_root)")]
     InvalidMerkleProof {},
+
+    #[error("a trusted checkpoint is required to (re)activate consensus validation")]
+    TrustedCheckpointRequired {},
+
+    #[error("trusted checkpoint mismatch: {reason}")]
+    CheckpointMismatch { reason: String },
+
+    #[error("prior headers invalid: {reason}")]
+    InvalidPriorHeaders { reason: String },
+
+    #[error("rollback target {to_height} must be in [{min}, tip {tip})")]
+    InvalidRollback { to_height: u32, min: u32, tip: u32 },
 }

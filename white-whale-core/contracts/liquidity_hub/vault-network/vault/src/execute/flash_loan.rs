@@ -1,6 +1,6 @@
 use cosmwasm_std::{
-    coins, to_json_binary, Binary, CosmosMsg, DepsMut, Env, MessageInfo, OverflowError, Response,
-    StdError, Uint128, WasmMsg,
+    coins, to_json_binary, Binary, CosmosMsg, DepsMut, Env, MessageInfo, Response, Uint128,
+    WasmMsg,
 };
 use cw20::{BalanceResponse, Cw20ExecuteMsg, Cw20QueryMsg};
 use white_whale_std::pool_network::asset::AssetInfo;
@@ -24,11 +24,12 @@ pub fn flash_loan(
         return Err(VaultError::FlashLoansDisabled {});
     }
 
-    // increment loan counter
-    LOAN_COUNTER.update::<_, StdError>(deps.storage, |c| {
-        Ok(c.checked_add(1)
-            .ok_or_else(|| OverflowError::new(cosmwasm_std::OverflowOperation::Add, c, 1))?)
-    })?;
+    // only one loan at a time: nested loans could reuse each other's repayment and fees, and split
+    // a loan into fee-free dust loans
+    if LOAN_COUNTER.load(deps.storage)? != 0 {
+        return Err(VaultError::NestedFlashLoan {});
+    }
+    LOAN_COUNTER.save(deps.storage, &1)?;
 
     // store current balance for after trade profit check
     let old_balance = match config.asset_info.clone() {
@@ -193,6 +194,40 @@ mod test {
         .unwrap();
 
         // should be at one now
+        assert_eq!(LOAN_COUNTER.load(&deps.storage).unwrap(), 1);
+    }
+
+    // Audit fix: a flash loan cannot be taken while another one is outstanding (no nested loans).
+    #[test]
+    fn rejects_nested_loan() {
+        let mut deps = mock_dependencies_with_balance(&coins(10_000, "uluna"));
+        let env = mock_env();
+
+        instantiate(
+            deps.as_mut(),
+            env.clone(),
+            mock_creator(),
+            white_whale_std::vault_network::vault::InstantiateMsg {
+                owner: mock_creator().sender.into_string(),
+                token_id: 2,
+                asset_info: AssetInfo::NativeToken {
+                    denom: "uluna".to_string(),
+                },
+                fee_collector_addr: "fee_collector".to_string(),
+                vault_fees: get_fees(),
+                token_factory_lp: false,
+            },
+        )
+        .unwrap();
+
+        let loan = white_whale_std::vault_network::vault::ExecuteMsg::FlashLoan {
+            amount: Uint128::new(1),
+            msg: to_json_binary(&BankMsg::Burn { amount: vec![] }).unwrap(),
+        };
+        execute(deps.as_mut(), env.clone(), mock_creator(), loan.clone()).unwrap();
+        // the borrower's callback asks for a second loan before the first is settled
+        let err = execute(deps.as_mut(), env, mock_creator(), loan).unwrap_err();
+        assert_eq!(err, VaultError::NestedFlashLoan {});
         assert_eq!(LOAN_COUNTER.load(&deps.storage).unwrap(), 1);
     }
 

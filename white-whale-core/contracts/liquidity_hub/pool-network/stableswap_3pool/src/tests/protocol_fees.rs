@@ -54,7 +54,7 @@ fn test_protocol_fees() {
             },
         ],
         token_code_id: 10u64,
-        asset_decimals: [6u8, 8u8, 10u8],
+        asset_decimals: [6u8, 6u8, 6u8],
         pool_fees: PoolFee {
             protocol_fee: Fee {
                 share: Decimal::from_ratio(1u128, 1000u128),
@@ -250,7 +250,7 @@ fn test_collect_protocol_fees_successful() {
             },
         ],
         token_code_id: 10u64,
-        asset_decimals: [6u8, 8u8, 10u8],
+        asset_decimals: [6u8, 6u8, 6u8],
         pool_fees: PoolFee {
             protocol_fee: Fee {
                 share: Decimal::from_ratio(1u128, 1000u128),
@@ -553,7 +553,7 @@ fn test_collect_protocol_fees_successful_1_fee_only() {
             },
         ],
         token_code_id: 10u64,
-        asset_decimals: [6u8, 8u8, 10u8],
+        asset_decimals: [6u8, 6u8, 6u8],
         pool_fees: PoolFee {
             protocol_fee: Fee {
                 share: Decimal::from_ratio(1u128, 1000u128),

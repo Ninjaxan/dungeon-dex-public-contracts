@@ -6506,8 +6506,11 @@ fn open_expand_flow_over_expand_limit() {
 
     let mut i = 0;
 
-    // expand the flow until it gets reset
-    while flow_ref.clone().into_inner().start_epoch == 11u64 {
+    // expand the flow until the expansion limit rejects it. Audit 2026-12-11: it used to "reset"
+    // the flow here, wiping the claim/emission history.
+    let rejected = RefCell::new(false);
+    while !rejected.clone().into_inner() {
+        assert!(i < 300, "expansion limit never hit");
         suite
             .create_epochs_on_fee_distributor(1, vec![incentive_addr.clone().into_inner()])
             .expand_flow(
@@ -6522,6 +6525,22 @@ fn open_expand_flow_over_expand_limit() {
                     amount: Uint128::new(1_000u128),
                 },
                 vec![coin(1_000u128, "usdc")],
+                |result| match result {
+                    Ok(_) => {}
+                    Err(err) => {
+                        match err.downcast::<ContractError>().unwrap() {
+                            ContractError::FlowExpansionLimitExceeded { limit } => {
+                                assert_eq!(limit, 180)
+                            }
+                            _ => panic!("Wrong error type, should return FlowExpansionLimitExceeded"),
+                        }
+                        *rejected.borrow_mut() = true;
+                    }
+                },
+            )
+            .claim(
+                incentive_addr.clone().into_inner(),
+                carol.clone(),
                 |result| {
                     result.unwrap();
                 },
@@ -6531,30 +6550,10 @@ fn open_expand_flow_over_expand_limit() {
                 FlowIdentifier::Id(1u64),
                 |result| {
                     let flow = result.unwrap().unwrap().flow.unwrap();
-                    *flow_ref.borrow_mut() = flow.clone();
+                    *claimed_rewards.borrow_mut() = flow.claimed_amount;
+                    *flow_ref.borrow_mut() = flow;
                 },
             );
-
-        if i <= 170 {
-            suite
-                .claim(
-                    incentive_addr.clone().into_inner(),
-                    carol.clone(),
-                    |result| {
-                        result.unwrap();
-                    },
-                )
-                .query_flow(
-                    incentive_addr.clone().into_inner(),
-                    FlowIdentifier::Id(1u64),
-                    |result| {
-                        let flow_response = result.unwrap();
-                        println!("flow_response  -> {:?}", flow_response);
-                        *claimed_rewards.borrow_mut() =
-                            flow_response.unwrap().flow.unwrap().claimed_amount;
-                    },
-                );
-        }
 
         i += 1;
     }
@@ -6563,37 +6562,13 @@ fn open_expand_flow_over_expand_limit() {
         *current_epoch.borrow_mut() = result.unwrap().epoch.id.u64();
     });
 
+    // the flow kept its start and its claim history
+    let flow = flow_ref.clone().into_inner();
+    assert_eq!(flow.start_epoch, 11u64);
+    assert_eq!(flow.claimed_amount, claimed_rewards.clone().into_inner());
+    assert!(!flow.claimed_amount.is_zero());
+
     suite
-        .query_flow(
-            incentive_addr.clone().into_inner(),
-            FlowIdentifier::Id(1u64),
-            |result| {
-                let flow_response = result.unwrap();
-                assert_eq!(
-                    flow_response.unwrap().flow.unwrap(),
-                    Flow {
-                        flow_id: 1u64,
-                        flow_label: Some("alias".to_string()),
-                        flow_creator: alice.clone(),
-                        flow_asset: Asset {
-                            info: AssetInfo::NativeToken {
-                                denom: "usdc".to_string(),
-                            },
-                            amount: Uint128::new(12_005u128), // 184k - ~173k claimed
-                        },
-                        claimed_amount: Default::default(),
-                        curve: Curve::Linear,
-                        start_epoch: 186u64,
-                        end_epoch: 203u64,
-                        emitted_tokens: Default::default(),
-                        asset_history: BTreeMap::from_iter(vec![(
-                            187,
-                            (Uint128::new(13_005), 203u64)
-                        )]),
-                    }
-                );
-            },
-        )
         .close_incentive_flow(
             alice.clone(),
             incentive_addr.clone().into_inner(),

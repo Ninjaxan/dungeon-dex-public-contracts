@@ -81,6 +81,10 @@ pub fn open_position(
         Ok(positions)
     })?;
 
+    let current_epoch = helpers::get_current_epoch(deps.as_ref())?;
+    // fix the epoch-start global weight before changing it (audit 2026-12-11)
+    super::ensure_global_weight_snapshot(deps.storage, current_epoch)?;
+
     // add the weight to the global weight and the user's weight
     let weight = calculate_weight(unbonding_duration, amount)?;
     GLOBAL_WEIGHT.update::<_, StdError>(deps.storage, |global_weight| {
@@ -92,8 +96,6 @@ pub fn open_position(
         .unwrap_or_default();
     user_weight = user_weight.checked_add(weight)?;
     ADDRESS_WEIGHT.save(deps.storage, receiver.sender.clone(), &user_weight)?;
-
-    let current_epoch = helpers::get_current_epoch(deps.as_ref())?;
 
     ADDRESS_WEIGHT_HISTORY.update::<_, StdError>(
         deps.storage,

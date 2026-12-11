@@ -79,6 +79,15 @@ pub const CONFIG: Item<Config> = Item::new("config");
 /// Per-address burn entitlement in sat. Does NOT enable the gate by itself —
 /// `REDEEM_GATED` must be set true via `ExecuteMsg::SetRedeemGate`. An empty
 /// map with the gate on means nobody can redeem (fail-closed).
+///
+/// KNOWN LIMIT (audit F-fba08bfd68): the entitlement is bound to an ADDRESS,
+/// not to token units. wBTC is a plain bank/tokenfactory denom with no transfer
+/// hook, so an allowance cannot follow a transfer: a depositor who sells their
+/// backed wBTC keeps the allowance and could redeem counterfeit units with it.
+/// This cannot be fixed inside this contract without a token redesign; the
+/// sound remedies are (1) retiring the counterfeit supply (`RetireUnbacked`)
+/// before relying on the gate, or (2) reissuing a fresh denom. Until then the
+/// gate only limits WHO may redeem, not WHICH units are backed.
 pub const REDEEM_ALLOWANCE: Map<&Addr, u64> = Map::new("redeem_allowance");
 
 /// Master switch for the allowlist. False = anyone may burn (legacy). True =
@@ -201,6 +210,17 @@ pub struct Withdrawal {
     /// pre-window stored withdrawals deserialize.
     #[serde(default)]
     pub unlock_at: Option<Timestamp>,
+    /// Bitcoin txid the fulfiller committed to (via `CommitWithdrawalPayout`)
+    /// BEFORE broadcasting. Fulfillment must prove exactly this tx, so a
+    /// historical payment to the same address/amount cannot settle the request.
+    /// `None` on legacy records (they must be committed before fulfillment).
+    #[serde(default)]
+    pub payout_txid: Option<String>,
+    /// Redemption allowance this request consumed at burn time. Cancellation
+    /// restores exactly this, independent of the gate's current state. Legacy
+    /// records default to 0 (admin re-seeds via SetRedeemGate if needed).
+    #[serde(default)]
+    pub allowance_consumed_sat: u64,
 }
 
 /// Monotonic withdrawal id counter. Next id = current value (then incremented).
@@ -212,3 +232,9 @@ pub const WITHDRAWALS: Map<u64, Withdrawal> = Map::new("withdrawals");
 /// Guard: a Bitcoin txid may fulfill at most one withdrawal. Prevents a buggy
 /// coordinator from pointing two withdrawals at the same on-chain BTC payment.
 pub const FULFILLED_BTC_TXIDS: Map<String, u64> = Map::new("fulfilled_btc_txids");
+
+/// Pre-broadcast payout commitments: btc_txid -> withdrawal id. Written by the
+/// authorized signing workflow before the tx is broadcast, so (a) its custody
+/// change can never be minted as a deposit and (b) bridge-bond never treats an
+/// authorized payout as fraud, regardless of transaction ordering.
+pub const PAYOUT_COMMITMENTS: Map<String, u64> = Map::new("payout_commitments");

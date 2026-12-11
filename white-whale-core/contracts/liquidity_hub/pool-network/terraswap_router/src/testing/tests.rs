@@ -104,7 +104,7 @@ fn execute_swap_operations() {
         max_spread: None,
     };
 
-    let info = mock_info("addr0000", &[]);
+    let info = mock_info("addr0000", &[coin(1000000u128, "ukrw")]);
     let res = execute(deps.as_mut(), mock_env(), info, msg).unwrap();
     assert_eq!(
         res.messages,
@@ -176,14 +176,17 @@ fn execute_swap_operations() {
         ]
     );
 
+    // the hops above never execute in a unit test, so clear their pending swap context
+    crate::state::PENDING_HOP.remove(deps.as_mut().storage);
+
     let msg = ExecuteMsg::Receive(Cw20ReceiveMsg {
         sender: "addr0000".to_string(),
         amount: Uint128::from(1000000u128),
         msg: to_json_binary(&Cw20HookMsg::ExecuteSwapOperations {
             operations: vec![
                 SwapOperation::TerraSwap {
-                    offer_asset_info: AssetInfo::NativeToken {
-                        denom: "ukrw".to_string(),
+                    offer_asset_info: AssetInfo::Token {
+                        contract_addr: "asset0000".to_string(),
                     },
                     ask_asset_info: AssetInfo::Token {
                         contract_addr: "asset0001".to_string(),
@@ -223,8 +226,8 @@ fn execute_swap_operations() {
                 funds: vec![],
                 msg: to_json_binary(&ExecuteMsg::ExecuteSwapOperation {
                     operation: SwapOperation::TerraSwap {
-                        offer_asset_info: AssetInfo::NativeToken {
-                            denom: "ukrw".to_string(),
+                        offer_asset_info: AssetInfo::Token {
+                            contract_addr: "asset0000".to_string(),
                         },
                         ask_asset_info: AssetInfo::Token {
                             contract_addr: "asset0001".to_string(),
@@ -315,6 +318,11 @@ fn execute_swap_operation() {
         }]
         .to_vec(),
     )]);
+    // a non-final hop records the router's ask-asset balance before swapping
+    deps.querier.with_token_balances(&[(
+        &"asset0000".to_string(),
+        &[(&MOCK_CONTRACT_ADDR.to_string(), &Uint128::zero())],
+    )]);
 
     let msg = ExecuteMsg::ExecuteSwapOperation {
         operation: SwapOperation::TerraSwap {
@@ -335,6 +343,9 @@ fn execute_swap_operation() {
         _ => panic!("DO NOT ENTER HERE"),
     }
 
+    crate::state::PENDING_HOP
+        .save(deps.as_mut().storage, &crate::state::HopOffer::Exact(Uint128::from(1000000u128)))
+        .unwrap();
     let info = mock_info(MOCK_CONTRACT_ADDR, &[]);
     let res = execute(deps.as_mut(), mock_env(), info, msg).unwrap();
     assert_eq!(
@@ -370,6 +381,9 @@ fn execute_swap_operation() {
         to: Some("addr0000".to_string()),
         max_spread: None,
     };
+    crate::state::PENDING_HOP
+        .save(deps.as_mut().storage, &crate::state::HopOffer::Exact(Uint128::from(1000000u128)))
+        .unwrap();
     let info = mock_info(MOCK_CONTRACT_ADDR, &[]);
     let res = execute(deps.as_mut(), mock_env(), info, msg).unwrap();
     assert_eq!(
@@ -430,6 +444,9 @@ fn execute_swap_operation() {
         max_spread: None,
     };
 
+    crate::state::PENDING_HOP
+        .save(deps.as_mut().storage, &crate::state::HopOffer::Exact(Uint128::from(1000000u128)))
+        .unwrap();
     let info = mock_info(MOCK_CONTRACT_ADDR, &[]);
     let res = execute(deps.as_mut(), mock_env(), info, msg).unwrap();
     assert_eq!(
@@ -578,10 +595,16 @@ fn query_reverse_routes_with_from_native() {
         .to_vec(),
     )]);
 
-    deps.querier.with_token_balances(&[(
-        &"asset0001".to_string(),
-        &[(&MOCK_CONTRACT_ADDR.to_string(), &Uint128::from(1000000u128))],
-    )]);
+    deps.querier.with_token_balances(&[
+        (
+            &"asset0001".to_string(),
+            &[(&MOCK_CONTRACT_ADDR.to_string(), &Uint128::from(1000000u128))],
+        ),
+        (
+            &"asset0000".to_string(),
+            &[(&MOCK_CONTRACT_ADDR.to_string(), &Uint128::zero())],
+        ),
+    ]);
 
     // try simulating with empty operations
     let empty_operations_msg = QueryMsg::ReverseSimulateSwapOperations {
@@ -683,6 +706,9 @@ fn query_reverse_routes_with_from_native() {
         _ => panic!("DO NOT ENTER HERE"),
     }
 
+    crate::state::PENDING_HOP
+        .save(deps.as_mut().storage, &crate::state::HopOffer::Exact(Uint128::from(1000000u128)))
+        .unwrap();
     let info = mock_info(MOCK_CONTRACT_ADDR, &[]);
     let res = execute(deps.as_mut(), mock_env(), info, msg).unwrap();
 
@@ -819,7 +845,7 @@ fn query_reverse_routes_with_to_native() {
         })
         .unwrap(),
     });
-    let info = mock_info("addr0", &[]);
+    let info = mock_info("asset0000", &[]);
     let res = execute(deps.as_mut(), mock_env(), info, msg).unwrap();
 
     assert_eq!(
@@ -856,6 +882,9 @@ fn query_reverse_routes_with_to_native() {
         max_spread: None,
     };
 
+    crate::state::PENDING_HOP
+        .save(deps.as_mut().storage, &crate::state::HopOffer::Exact(Uint128::from(1000000u128)))
+        .unwrap();
     let info = mock_info(MOCK_CONTRACT_ADDR, &[]);
     let res = execute(deps.as_mut(), mock_env(), info, msg).unwrap();
 

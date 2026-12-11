@@ -1,3 +1,4 @@
+mod audit_fixes;
 mod feature_toggle;
 mod protocol_fees;
 mod provide_liquidity;

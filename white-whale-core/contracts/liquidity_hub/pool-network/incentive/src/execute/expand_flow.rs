@@ -15,9 +15,8 @@ use crate::state::{EpochId, FlowId, FLOWS};
 // If the end_epoch is not specified, the flow will be expanded by DEFAULT_FLOW_DURATION when
 // the current epoch is within FLOW_EXPANSION_BUFFER epochs from the end_epoch.
 const FLOW_EXPANSION_BUFFER: u64 = 5u64;
-// A flow can only be expanded for a maximum of FLOW_EXPANSION_LIMIT epochs. If that limit is exceeded,
-// the flow is "reset", shifting the start_epoch to the current epoch and the end_epoch to the current_epoch + DEFAULT_FLOW_DURATION.
-// Unclaimed assets become the flow.asset and both the flow.asset_history and flow.emitted_tokens is cleared.
+// A flow can only be expanded up to FLOW_EXPANSION_LIMIT epochs after its start_epoch. Expansions
+// past that are rejected; a new flow must be opened.
 const FLOW_EXPANSION_LIMIT: u64 = 180u64;
 
 /// Expands a flow with the given id. Can be done by anyone.
@@ -112,37 +111,16 @@ pub fn expand_flow(
             return Err(ContractError::InvalidEndEpoch {});
         }
 
-        let mut attributes = vec![("action", "expand_flow".to_string())];
-
-        // check if the flow will be reset, i.e. asset history will be cleared
-        if expanded_end_epoch.saturating_sub(flow.start_epoch) > FLOW_EXPANSION_LIMIT {
-            // if the flow is being reset, shift the start_epoch to the current epoch, clear the map histories,
-            // and make the flow_asset the remaining amount that has not been claimed.
-
-            FLOWS.remove(deps.storage, (flow.start_epoch, flow.flow_id));
-
-            // v1.0.14: the default is the flow's OWN amount. It used to be the new expansion amount,
-            // which let open_flow(tiny) + expand_flow(X) record X twice (audit 2026-11-11).
-            let flow_amount_default_value = (flow.flow_asset.amount, 0u64);
-
-            let (_, (flow_amount, _)) = flow
-                .asset_history
-                .last_key_value()
-                .unwrap_or((&0u64, &flow_amount_default_value));
-
-            flow.flow_asset = Asset {
-                info: flow_asset.info.clone(),
-                amount: flow_amount.saturating_sub(flow.claimed_amount),
-            };
-
-            flow.start_epoch = current_epoch;
-            flow.end_epoch = expanded_end_epoch;
-            flow.claimed_amount = Uint128::zero();
-            flow.asset_history.clear();
-            flow.emitted_tokens.clear();
-
-            attributes.push(("flow reset", "true".to_string()));
+        // Audit 2026-12-11: an expansion past the limit used to "reset" the flow, clearing
+        // claimed/emission history and dropping every staker's unclaimed past rewards. Anyone could
+        // trigger it. Now such an expansion is rejected; open a new flow instead.
+        if end_epoch.saturating_sub(flow.start_epoch) > FLOW_EXPANSION_LIMIT {
+            return Err(ContractError::FlowExpansionLimitExceeded {
+                limit: FLOW_EXPANSION_LIMIT,
+            });
         }
+
+        let mut attributes = vec![("action", "expand_flow".to_string())];
 
         // expand amount and end_epoch for the flow. The expansion happens from the next epoch.
         let next_epoch = current_epoch.checked_add(1u64).map_or_else(
@@ -188,7 +166,11 @@ pub fn expand_flow(
             ("total_flow_asset", total_flow_asset.to_string()),
         ]);
 
-        Ok(Response::default().add_attributes(attributes))
+        // Audit 2026-12-11: the CW20 TransferFrom used to be dropped here, recording unfunded
+        // expansions that were then paid out of other flows' tokens.
+        Ok(Response::default()
+            .add_attributes(attributes)
+            .add_messages(messages))
     } else {
         Err(ContractError::NonExistentFlow {
             invalid_identifier: flow_identifier,

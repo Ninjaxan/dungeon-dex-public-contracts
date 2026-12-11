@@ -57,7 +57,8 @@ pub fn execute(deps: DepsMut, env: Env, info: MessageInfo, msg: ExecuteMsg) -> S
         ExecuteMsg::MigrateVaults {
             vault_addr,
             vault_code_id,
-        } => migrate_vaults(deps, vault_addr, vault_code_id),
+            start_after,
+        } => migrate_vaults(deps, vault_addr, vault_code_id, start_after),
         ExecuteMsg::RemoveVault { asset_info } => remove_vault(deps, asset_info),
         ExecuteMsg::UpdateConfig {
             owner,

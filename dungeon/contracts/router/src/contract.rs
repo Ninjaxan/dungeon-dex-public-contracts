@@ -52,7 +52,7 @@ pub fn instantiate(
 #[cfg_attr(not(feature = "library"), entry_point)]
 pub fn execute(
     deps: DepsMut,
-    _env: Env,
+    env: Env,
     info: MessageInfo,
     msg: ExecuteMsg,
 ) -> Result<Response, ContractError> {
@@ -62,7 +62,7 @@ pub fn execute(
             minimum_receive,
             to,
             max_spread,
-        } => execute_swap_operations(deps, info, operations, minimum_receive, to, max_spread),
+        } => execute_swap_operations(deps, env, info, operations, minimum_receive, to, max_spread),
         ExecuteMsg::UpdateConfig {
             max_operations,
             admin,
@@ -72,6 +72,7 @@ pub fn execute(
 
 fn execute_swap_operations(
     deps: DepsMut,
+    env: Env,
     info: MessageInfo,
     operations: Vec<SwapOperation>,
     minimum_receive: Option<Uint128>,
@@ -96,6 +97,10 @@ fn execute_swap_operations(
             return Err(ContractError::OperationChainBroken { idx: i });
         }
     }
+    // A same-denom hop would mix its own outbound offer into the delta.
+    if let Some(idx) = operations.iter().position(|o| o.offer_denom == o.ask_denom) {
+        return Err(ContractError::SameDenomHop { idx });
+    }
 
     // Input must be exactly one native coin matching the first operation's offer.
     if info.funds.len() != 1 {
@@ -116,6 +121,12 @@ fn execute_swap_operations(
         None => info.sender.clone(),
     };
 
+    // Snapshot the first hop's ask-denom balance (pre-existing router funds).
+    let ask_baseline = deps
+        .querier
+        .query_balance(env.contract.address, &operations[0].ask_denom)?
+        .amount;
+
     // ── Save pipeline state so reply handler can pick up ──────────────────
     SWAP_PIPELINE.save(
         deps.storage,
@@ -125,6 +136,7 @@ fn execute_swap_operations(
             minimum_receive,
             recipient: recipient.clone(),
             max_spread: max_spread.clone(),
+            ask_baseline,
         },
     )?;
 
@@ -183,15 +195,15 @@ pub fn reply(deps: DepsMut, env: Env, msg: Reply) -> Result<Response, ContractEr
         .may_load(deps.storage)?
         .ok_or(ContractError::ReplyStateMissing)?;
 
-    // The hop that JUST FINISHED produced an amount of `prev_op.ask_denom`
-    // sitting in the router's balance now. Look that up to know the next
-    // hop's input amount.
+    // The hop that JUST FINISHED produced `balance_now - baseline` of
+    // `prev_op.ask_denom`. Only that delta moves on (audit F-50f52b45dd): any
+    // balance the router already held stays put.
     let prev_idx = (pipeline.next_op_idx as usize).saturating_sub(1);
-    let prev_op = &pipeline.operations[prev_idx];
+    let prev_op = pipeline.operations[prev_idx].clone();
     let intermediate_balance = deps
         .querier
         .query_balance(env.contract.address.clone(), &prev_op.ask_denom)?;
-    let intermediate_amount = intermediate_balance.amount;
+    let intermediate_amount = intermediate_balance.amount.checked_sub(pipeline.ask_baseline)?;
 
     // ── Pipeline complete? ────────────────────────────────────────────────
     if (pipeline.next_op_idx as usize) >= pipeline.operations.len() {
@@ -206,8 +218,7 @@ pub fn reply(deps: DepsMut, env: Env, msg: Reply) -> Result<Response, ContractEr
         }
         SWAP_PIPELINE.remove(deps.storage);
 
-        // Send entire final-denom balance to recipient. (Router holds no
-        // long-term balances between swaps.)
+        // Send only this pipeline's output, never the router's whole balance.
         let send_msg = BankMsg::Send {
             to_address: pipeline.recipient.to_string(),
             amount: vec![Coin {
@@ -226,6 +237,12 @@ pub fn reply(deps: DepsMut, env: Env, msg: Reply) -> Result<Response, ContractEr
     // ── Fire next hop ─────────────────────────────────────────────────────
     let next_op = pipeline.operations[pipeline.next_op_idx as usize].clone();
     pipeline.next_op_idx += 1;
+    // Baseline for the next hop. Its offer denom (this hop's ask) differs from
+    // its ask denom, so the outbound offer never touches this balance.
+    pipeline.ask_baseline = deps
+        .querier
+        .query_balance(env.contract.address.clone(), &next_op.ask_denom)?
+        .amount;
     SWAP_PIPELINE.save(deps.storage, &pipeline)?;
 
     let submsg = build_swap_submsg(

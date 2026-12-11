@@ -28,6 +28,11 @@ pub struct SwapPipeline {
     pub minimum_receive: Option<Uint128>,
     pub recipient: Addr,
     pub max_spread: Option<String>,
+    /// Router balance of the in-flight hop's ask denom snapshotted just before
+    /// that hop was dispatched. The hop's output is `balance_after - baseline`,
+    /// so funds already sitting in the router are never forwarded or paid out.
+    #[serde(default)]
+    pub ask_baseline: Uint128,
 }
 
 pub const SWAP_PIPELINE: Item<SwapPipeline> = Item::new("swap_pipeline");

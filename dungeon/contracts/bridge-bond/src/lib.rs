@@ -23,11 +23,11 @@ use cw2::set_contract_version;
 use crate::msg::{
     CapResponse, ConfigResponse, ExecuteMsg, InstantiateMsg, MemberBondResponse, MembersResponse,
     MigrateMsg, QueryMsg, SlashInfoResponse, StatusResponse, WbtcIsFulfilledResponse,
-    WbtcMintConfigResponse, WbtcMintQuery,
+    WbtcMintConfigResponse, WbtcMintQuery, WbtcStatusResponse,
 };
 use crate::state::{
     Config, Prices, SlashInfo, UnbondEntry, BONDS, CONFIG, MEMBERS, PRICES, SLASHED, SLASH_INFO,
-    TOTAL_BOND, UNBONDING,
+    TOTAL_BOND, TOTAL_UNBONDING, UNBONDING,
 };
 
 const CONTRACT_NAME: &str = "crates.io:bridge-bond";
@@ -65,6 +65,7 @@ pub fn instantiate(
         MEMBERS.save(deps.storage, &deps.api.addr_validate(m)?, &())?;
     }
     TOTAL_BOND.save(deps.storage, &Uint128::zero())?;
+    TOTAL_UNBONDING.save(deps.storage, &Uint128::zero())?;
     SLASHED.save(deps.storage, &false)?;
     Ok(Response::new().add_attribute("action", "instantiate").add_attribute("admin", msg.admin))
 }
@@ -184,17 +185,22 @@ fn exec_submit_fraud_proof(
         return Err(ContractError::NotCustodyInput {});
     }
 
-    // (4) The spend must NOT be an authorized, recorded withdrawal.
+    // (4) The spend must NOT be an authorized withdrawal payout: either already
+    // fulfilled, or committed by the signing workflow BEFORE broadcast. The
+    // commitment closes the race where an observer submits a legitimate payout
+    // here before MarkWithdrawalFulfilled lands.
     let ful: WbtcIsFulfilledResponse = deps.querier.query_wasm_smart(
         cfg.wbtc_mint.to_string(),
         &WbtcMintQuery::IsFulfilledTxid { btc_txid: spending_txid_hex.clone() },
     )?;
-    if ful.fulfilled {
+    if ful.fulfilled || ful.committed_withdrawal_id.is_some() {
         return Err(ContractError::NotFraud {});
     }
 
     // ── Fraud proven → slash ────────────────────────────────────────────────
-    let total = TOTAL_BOND.load(deps.storage)?;
+    // Unbonding funds are still locked and frozen by the slash, so they count.
+    let total = TOTAL_BOND.load(deps.storage)?
+        + TOTAL_UNBONDING.may_load(deps.storage)?.unwrap_or_default();
     let bounty = bounty_for(&cfg, total);
     SLASHED.save(deps.storage, &true)?;
     SLASH_INFO.save(deps.storage, &SlashInfo {
@@ -305,6 +311,7 @@ fn exec_request_unbond(
     let mut entries = UNBONDING.may_load(deps.storage, &info.sender)?.unwrap_or_default();
     entries.push(UnbondEntry { amount, release_at });
     UNBONDING.save(deps.storage, &info.sender, &entries)?;
+    TOTAL_UNBONDING.update(deps.storage, |t| -> StdResult<_> { Ok(t + amount) })?;
     Ok(Response::new()
         .add_attribute("action", "request_unbond")
         .add_attribute("member", info.sender.to_string())
@@ -329,7 +336,22 @@ fn exec_withdraw(deps: DepsMut, env: Env, info: MessageInfo) -> Result<Response,
     if matured.is_zero() {
         return Err(ContractError::NothingMatured {});
     }
+    // Collateral leaves only while the bridge's exposure is still covered by the
+    // cap the REMAINING active bond supports (audit F-eb87e3a4dd). Stale prices
+    // give a 0 cap, so withdrawals hold until prices are fresh or exposure is 0.
+    let status: WbtcStatusResponse = deps
+        .querier
+        .query_wasm_smart(cfg.wbtc_mint.to_string(), &WbtcMintQuery::Status {})?;
+    let (cap_sat, _) = compute_cap_sat(
+        &cfg, &PRICES.load(deps.storage)?, TOTAL_BOND.load(deps.storage)?, now,
+    );
+    if status.total_minted_sat > cap_sat {
+        return Err(ContractError::ExposureExceedsCap {
+            exposure_sat: status.total_minted_sat, cap_sat,
+        });
+    }
     UNBONDING.save(deps.storage, &info.sender, &remaining)?;
+    TOTAL_UNBONDING.update(deps.storage, |t| -> StdResult<_> { Ok(t.checked_sub(matured)?) })?;
     Ok(Response::new()
         .add_message(BankMsg::Send {
             to_address: info.sender.to_string(),
@@ -467,6 +489,14 @@ pub fn query(deps: Deps, env: Env, msg: QueryMsg) -> StdResult<Binary> {
 #[entry_point]
 pub fn migrate(deps: DepsMut, _env: Env, _msg: MigrateMsg) -> Result<Response, ContractError> {
     set_contract_version(deps.storage, CONTRACT_NAME, CONTRACT_VERSION)?;
+    // Backfill TOTAL_UNBONDING from the per-member entries (idempotent).
+    let mut total_unbonding = Uint128::zero();
+    for r in UNBONDING.range(deps.storage, None, None, Order::Ascending) {
+        for e in r?.1 {
+            total_unbonding += e.amount;
+        }
+    }
+    TOTAL_UNBONDING.save(deps.storage, &total_unbonding)?;
     Ok(Response::new().add_attribute("action", "migrate"))
 }
 
@@ -542,7 +572,7 @@ mod tests {
 
     #[test]
     fn unbond_drops_cap_and_withdraw_respects_timer() {
-        let mut deps = mock_dependencies();
+        let mut deps = mk_deps(true, 200, false); // wbtc exposure 0
         init(deps.as_mut());
         exec_bond(deps.as_mut(), mock_info("mem1", &coins(1_000_000, "udgn"))).unwrap();
         // request unbond half
@@ -626,6 +656,16 @@ mod tests {
         tip_height: u32,
         is_fulfilled: bool,
     ) -> OwnedDeps<MockStorage, MockApi, MockQuerier> {
+        mk_deps_full(spv_valid, tip_height, is_fulfilled, None, 0)
+    }
+
+    fn mk_deps_full(
+        spv_valid: bool,
+        tip_height: u32,
+        is_fulfilled: bool,
+        committed: Option<u64>,
+        exposure_sat: u64,
+    ) -> OwnedDeps<MockStorage, MockApi, MockQuerier> {
         let mut deps = mock_dependencies();
         let custody_hex = hex::encode(custody_script());
         deps.querier.update_wasm(move |q: &WasmQuery| -> QuerierResult {
@@ -640,7 +680,12 @@ mod tests {
                         min_confirmations: MIN_CONF,
                     }),
                     WbtcMintQuery::IsFulfilledTxid { .. } =>
-                        to_json_binary(&WbtcIsFulfilledResponse { fulfilled: is_fulfilled }),
+                        to_json_binary(&WbtcIsFulfilledResponse {
+                            fulfilled: is_fulfilled,
+                            committed_withdrawal_id: committed,
+                        }),
+                    WbtcMintQuery::Status {} =>
+                        to_json_binary(&WbtcStatusResponse { total_minted_sat: exposure_sat }),
                 }
             } else if contract_addr == "spv" {
                 match from_json::<btc_spv_light_client::msg::QueryMsg>(&msg).unwrap() {
@@ -829,6 +874,82 @@ mod tests {
                 assert_eq!(amount, &coins(100_000_000, "udgn")),
             other => panic!("expected capped bounty, got {:?}", other),
         }
+    }
+
+    #[test]
+    fn committed_payout_is_not_fraud_before_fulfillment() {
+        // Legit payout confirmed, MarkWithdrawalFulfilled not yet landed, but
+        // the signer committed the txid pre-broadcast → no slash.
+        let mut deps = mk_deps_full(true, 200, false, Some(3), 0);
+        init(deps.as_mut());
+        exec_bond(deps.as_mut(), mock_info("mem1", &coins(1_000_000, "udgn"))).unwrap();
+        let (spending, prevout) = fraud_fixture(0);
+        assert!(matches!(
+            submit(deps.as_mut(), "frontrunner", spending, 100, 0, prevout, 50),
+            Err(ContractError::NotFraud {})
+        ));
+        assert!(!SLASHED.load(deps.as_ref().storage).unwrap());
+    }
+
+    #[test]
+    fn matured_bond_held_while_exposure_exceeds_remaining_cap() {
+        // 1e14 udgn bonded → cap 1_388_888_888 sat. Unbond half → remaining
+        // cap ~694M sat. Exposure 1B sat > remaining cap → withdraw refused.
+        let mut deps = mk_deps_full(true, 200, false, None, 1_000_000_000);
+        init(deps.as_mut());
+        exec_bond(deps.as_mut(), mock_info("mem1", &coins(100_000_000_000_000u128, "udgn"))).unwrap();
+        exec_request_unbond(deps.as_mut(), mock_env(), mock_info("mem1", &[]),
+            Uint128::new(50_000_000_000_000)).unwrap();
+        let mut env = mock_env();
+        env.block.time = env.block.time.plus_seconds(1_728_001);
+        // keep prices fresh at withdraw time
+        exec_update_prices(deps.as_mut(), env.clone(), mock_info("admin", &[]),
+            Uint128::new(50_000), Uint128::new(90_000)).unwrap();
+        assert!(matches!(
+            exec_withdraw(deps.as_mut(), env, mock_info("mem1", &[])),
+            Err(ContractError::ExposureExceedsCap { .. })
+        ));
+    }
+
+    #[test]
+    fn bounty_counts_unbonding_funds() {
+        let mut deps = mk_deps(true, 200, false);
+        init(deps.as_mut());
+        exec_bond(deps.as_mut(), mock_info("mem1", &coins(1_000_000, "udgn"))).unwrap();
+        // Member moves everything to unbonding right before the theft.
+        exec_request_unbond(deps.as_mut(), mock_env(), mock_info("mem1", &[]),
+            Uint128::new(1_000_000)).unwrap();
+        let (spending, prevout) = fraud_fixture(0);
+        submit(deps.as_mut(), "watcher", spending, 100, 0, prevout, 50).unwrap();
+        let info = SLASH_INFO.load(deps.as_ref().storage).unwrap();
+        assert_eq!(info.slashed_total, Uint128::new(1_000_000));
+        assert_eq!(info.bounty_paid, Uint128::new(50_000));
+    }
+
+    #[test]
+    fn migrate_backfills_total_unbonding() {
+        let mut deps = mk_deps(true, 200, false);
+        init(deps.as_mut());
+        UNBONDING.save(deps.as_mut().storage, &Addr::unchecked("mem1"),
+            &vec![UnbondEntry { amount: Uint128::new(7), release_at: 1 },
+                  UnbondEntry { amount: Uint128::new(5), release_at: 2 }]).unwrap();
+        TOTAL_UNBONDING.remove(deps.as_mut().storage);
+        migrate(deps.as_mut(), mock_env(), MigrateMsg {}).unwrap();
+        assert_eq!(TOTAL_UNBONDING.load(deps.as_ref().storage).unwrap(), Uint128::new(12));
+    }
+
+    #[test]
+    fn rejects_64_byte_legacy_body_even_with_witness() {
+        // 64-byte legacy body (4-byte output script) wrapped in segwit.
+        let legacy = build_tx(&[([0x22u8; 32], 0)], &[(1000, vec![0x51, 0x52, 0x53, 0x54])]);
+        assert_eq!(legacy.len(), 64);
+        let mut segwit = legacy[..4].to_vec();
+        segwit.extend_from_slice(&[0x00, 0x01]);
+        segwit.extend_from_slice(&legacy[4..60]);
+        segwit.extend_from_slice(&[0x01, 0x01, 0xAA]);
+        segwit.extend_from_slice(&legacy[60..]);
+        assert!(btc_tx::parse_tx(&legacy).is_err());
+        assert!(btc_tx::parse_tx(&segwit).is_err());
     }
 
     #[test]

@@ -109,8 +109,9 @@ fn test_bond_successfully() {
             BondingWeightResponse {
                 address: sender.to_string(),
                 weight: Uint128::new(104_000u128),
-                global_weight: Uint128::new(269_000u128),
-                share: Decimal::from_ratio(104_000u128, 269_000u128),
+                // audit 2026-12-11: was 269_000, an inflated global weight; 104k + 55k = 159k
+                global_weight: Uint128::new(159_000u128),
+                share: Decimal::from_ratio(104_000u128, 159_000u128),
                 timestamp: Timestamp::from_nanos(1571797459879305533u64),
             },
         )
@@ -119,8 +120,8 @@ fn test_bond_successfully() {
             BondingWeightResponse {
                 address: another_sender.to_string(),
                 weight: Uint128::new(55_000u128),
-                global_weight: Uint128::new(269_000u128),
-                share: Decimal::from_ratio(55_000u128, 269_000u128),
+                global_weight: Uint128::new(159_000u128),
+                share: Decimal::from_ratio(55_000u128, 159_000u128),
                 timestamp: Timestamp::from_nanos(1571797459879305533u64),
             },
         )
@@ -244,4 +245,43 @@ fn test_bond_wrong_asset() {
                 //assert error is AssetMismatch
             },
         );
+}
+
+#[test]
+// Audit 2026-12-11 (F-2ff64634c9): topping up an existing bond must not give the new tokens
+// retroactive weight back to the bond's last checkpoint.
+fn test_bond_top_up_gets_no_retroactive_weight() {
+    let mut robot = TestingRobot::default();
+    let sender = robot.sender.clone();
+    let another_sender = robot.another_sender.clone();
+    let amp = |amount: u128| Asset {
+        info: AssetInfo::NativeToken {
+            denom: "ampWHALE".to_string(),
+        },
+        amount: Uint128::new(amount),
+    };
+
+    robot
+        .instantiate_default()
+        .bond(sender.clone(), amp(1_000), &coins(1_000u128, "ampWHALE"), |res| {
+            res.unwrap();
+        })
+        .bond(
+            another_sender.clone(),
+            amp(1_000),
+            &coins(1_000u128, "ampWHALE"),
+            |res| {
+                res.unwrap();
+            },
+        )
+        .fast_forward(10u64)
+        .bond(sender.clone(), amp(1_000), &coins(1_000u128, "ampWHALE"), |res| {
+            res.unwrap();
+        })
+        .query_weight(sender.to_string(), |res| {
+            let weight = res.unwrap().1;
+            // 1_000 aged 10 s (11_000) + 1_000 fresh; pre-fix this was 22_000
+            assert_eq!(weight.weight, Uint128::new(12_000u128));
+            assert_eq!(weight.global_weight, Uint128::new(23_000u128));
+        });
 }

@@ -3,18 +3,18 @@ use cosmwasm_std::{
     WasmMsg,
 };
 
-use crate::state::{Config, CONFIG};
+use crate::state::{Config, HopOffer, CONFIG, PENDING_HOP};
 
 use crate::error::ContractError;
 use cw20::Cw20ExecuteMsg;
 use white_whale_std::pool_network;
 use white_whale_std::pool_network::asset::{Asset, AssetInfo, PairInfo};
 use white_whale_std::pool_network::pair::ExecuteMsg as PairExecuteMsg;
-use white_whale_std::pool_network::querier::{query_balance, query_pair_info, query_token_balance};
+use white_whale_std::pool_network::querier::query_pair_info;
 use white_whale_std::pool_network::router::SwapOperation;
 
 /// Execute swap operation
-/// swap all offer asset to ask asset
+/// swap the amount received for this hop (the user's funds, or the previous hop's output)
 pub fn execute_swap_operation(
     deps: DepsMut,
     env: Env,
@@ -37,19 +37,29 @@ pub fn execute_swap_operation(
             let pair_info: PairInfo = query_pair_info(
                 &deps.querier,
                 terraswap_factory,
-                &[offer_asset_info.clone(), ask_asset_info],
+                &[offer_asset_info.clone(), ask_asset_info.clone()],
             )?;
 
-            let amount = match offer_asset_info.clone() {
-                AssetInfo::NativeToken { denom } => {
-                    query_balance(&deps.querier, env.contract.address, denom)?
-                }
-                AssetInfo::Token { contract_addr } => query_token_balance(
-                    &deps.querier,
-                    deps.api.addr_validate(contract_addr.as_str())?,
-                    env.contract.address,
-                )?,
+            // never spend the router's whole balance: only what this swap brought in
+            let amount = match PENDING_HOP
+                .may_load(deps.storage)?
+                .ok_or(ContractError::Unauthorized {})?
+            {
+                HopOffer::Exact(amount) => amount,
+                HopOffer::Baseline(baseline) => offer_asset_info
+                    .query_pool(&deps.querier, deps.api, env.contract.address.clone())?
+                    .checked_sub(baseline)?,
             };
+
+            if to.is_some() {
+                // last hop: the output goes to the receiver
+                PENDING_HOP.remove(deps.storage);
+            } else {
+                // the next hop spends only what this swap adds to the router's balance
+                let baseline =
+                    ask_asset_info.query_pool(&deps.querier, deps.api, env.contract.address)?;
+                PENDING_HOP.save(deps.storage, &HopOffer::Baseline(baseline))?;
+            }
             let offer_asset: Asset = Asset {
                 info: offer_asset_info,
                 amount,

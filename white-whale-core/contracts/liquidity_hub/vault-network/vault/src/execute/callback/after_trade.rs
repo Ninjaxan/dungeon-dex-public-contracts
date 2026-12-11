@@ -68,8 +68,13 @@ pub fn after_trade(
     store_fee(deps.storage, COLLECTED_PROTOCOL_FEES, protocol_fee)?;
     store_fee(deps.storage, ALL_TIME_COLLECTED_PROTOCOL_FEES, protocol_fee)?;
 
-    // deduct loan counter
-    LOAN_COUNTER.update::<_, StdError>(deps.storage, |c| Ok(c.saturating_sub(1)))?;
+    // settle the single outstanding loan
+    if LOAN_COUNTER.load(deps.storage)? != 1 {
+        return Err(VaultError::Std(StdError::generic_err(
+            "after_trade without exactly one outstanding loan",
+        )));
+    }
+    LOAN_COUNTER.save(deps.storage, &0)?;
 
     let mut response = Response::new();
     if !burn_fee.is_zero() {
@@ -152,6 +157,9 @@ mod test {
             },
         )
         .unwrap();
+
+        // one loan is outstanding
+        LOAN_COUNTER.save(&mut deps.storage, &1).unwrap();
 
         let res = execute(
             deps.as_mut(),
@@ -530,8 +538,8 @@ mod test {
             )
             .unwrap();
 
-        // inject loan counter
-        LOAN_COUNTER.save(&mut deps.storage, &3).unwrap();
+        // inject loan counter (only one loan can be outstanding)
+        LOAN_COUNTER.save(&mut deps.storage, &1).unwrap();
 
         execute(
             deps.as_mut(),
@@ -546,6 +554,6 @@ mod test {
         )
         .unwrap();
 
-        assert_eq!(LOAN_COUNTER.load(&deps.storage).unwrap(), 2);
+        assert_eq!(LOAN_COUNTER.load(&deps.storage).unwrap(), 0);
     }
 }

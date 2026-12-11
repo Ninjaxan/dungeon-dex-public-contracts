@@ -30,10 +30,13 @@ pub enum ExecuteMsg {
         token_factory_lp: bool,
     },
     /// Migrates vaults to the given code_id. If a [vault_addr] is provided, then migrates only that
-    /// vault.
+    /// vault. Otherwise migrates the next page of up to 30 vaults after [start_after] (the
+    /// `asset_info_reference` cursor of the `Vaults` query), so every vault can be reached.
     MigrateVaults {
         vault_addr: Option<String>,
         vault_code_id: u64,
+        #[serde(default)]
+        start_after: Option<Vec<u8>>,
     },
     /// Removes a vault given its [AssetInfo]
     RemoveVault { asset_info: AssetInfo },

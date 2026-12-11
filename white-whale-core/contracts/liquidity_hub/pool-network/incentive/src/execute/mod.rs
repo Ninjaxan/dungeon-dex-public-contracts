@@ -15,5 +15,6 @@ pub use expand_flow::expand_flow;
 pub use expand_position::expand_position;
 pub use open_flow::open_flow;
 pub use open_position::open_position;
+pub(crate) use snapshot::ensure_global_weight_snapshot;
 pub use snapshot::take_global_weight_snapshot;
 pub use withdraw::withdraw;

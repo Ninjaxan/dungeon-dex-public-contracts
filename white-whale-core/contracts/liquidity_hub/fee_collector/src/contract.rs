@@ -22,6 +22,8 @@ const CONTRACT_NAME: &str = "white_whale-fee_collector";
 const CONTRACT_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub(crate) const FEES_COLLECTION_REPLY_ID: u64 = 1u64;
 pub(crate) const FEES_AGGREGATION_REPLY_ID: u64 = 2u64;
+/// A fee swap that fails (e.g. over the spread limit) is skipped; the asset waits for the next run.
+pub(crate) const AGGREGATION_SWAP_REPLY_ID: u64 = 3u64;
 
 #[entry_point]
 pub fn instantiate(
@@ -52,6 +54,10 @@ pub fn instantiate(
 
 #[entry_point]
 pub fn reply(deps: DepsMut, env: Env, msg: Reply) -> Result<Response, ContractError> {
+    if msg.id == AGGREGATION_SWAP_REPLY_ID {
+        return Ok(Response::default().add_attribute("action", "aggregation_swap_skipped"));
+    }
+
     if msg.id == FEES_AGGREGATION_REPLY_ID {
         let mut epoch = TMP_EPOCH
             .may_load(deps.storage)?
@@ -169,7 +175,7 @@ pub fn execute(
             is_take_rate_active,
         ),
         ExecuteMsg::AggregateFees { aggregate_fees_for } => {
-            commands::aggregate_fees(deps, env, aggregate_fees_for)
+            commands::aggregate_fees(deps, info, env, aggregate_fees_for)
         }
         ExecuteMsg::ForwardFees { epoch, .. } => commands::forward_fees(deps, info, env, epoch),
         ExecuteMsg::DrainToOwner {} => drain_to_owner(deps, env, info),

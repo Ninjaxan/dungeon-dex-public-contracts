@@ -127,6 +127,13 @@ pub fn execute(
             receiver,
         } => commands::provide_liquidity(deps, env, info, assets, slippage_tolerance, receiver),
         ExecuteMsg::WithdrawLiquidity {} => {
+            // check if the withdrawal feature is enabled
+            if !CONFIG.load(deps.storage)?.feature_toggle.withdrawals_enabled {
+                return Err(ContractError::OperationDisabled(
+                    "withdraw_liquidity".to_string(),
+                ));
+            }
+
             // validate that the asset sent is the token factory LP token
             let pair_info = PAIR_INFO.load(deps.storage)?;
             let lp_token_denom = match pair_info.liquidity_token {

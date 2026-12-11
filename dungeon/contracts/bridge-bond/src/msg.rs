@@ -71,6 +71,12 @@ pub struct MigrateMsg {}
 pub enum WbtcMintQuery {
     Config {},
     IsFulfilledTxid { btc_txid: String },
+    Status {},
+}
+#[cw_serde]
+pub struct WbtcStatusResponse {
+    /// Outstanding backed wBTC (sat) — the federation's custody exposure.
+    pub total_minted_sat: u64,
 }
 #[cw_serde]
 pub struct WbtcMintConfigResponse {
@@ -80,6 +86,10 @@ pub struct WbtcMintConfigResponse {
 #[cw_serde]
 pub struct WbtcIsFulfilledResponse {
     pub fulfilled: bool,
+    /// Set when the txid is a payout committed by the signing workflow before
+    /// broadcast (authorized, even if not yet marked fulfilled).
+    #[serde(default)]
+    pub committed_withdrawal_id: Option<u64>,
 }
 
 #[cw_serde]

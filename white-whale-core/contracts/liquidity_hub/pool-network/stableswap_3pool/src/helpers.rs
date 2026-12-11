@@ -67,7 +67,7 @@ pub fn compute_swap(
 
         // swap and protocol fee will be absorbed by the pool. Burn fee amount will be burned on a subsequent msg.
         let return_amount: Uint256 =
-            return_amount - swap_fee_amount - protocol_fee_amount - osmosis_fee_amount;
+            return_amount - swap_fee_amount - protocol_fee_amount - burn_fee_amount - osmosis_fee_amount;
 
         Ok(SwapComputation {
             return_amount: return_amount.try_into()?,

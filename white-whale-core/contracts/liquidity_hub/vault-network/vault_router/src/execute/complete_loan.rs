@@ -1,30 +1,36 @@
 use cosmwasm_std::{
-    attr, coins, to_json_binary, Addr, BankMsg, CosmosMsg, DepsMut, Env, MessageInfo, Response,
-    WasmMsg,
+    attr, coins, to_json_binary, BankMsg, CosmosMsg, DepsMut, Env, MessageInfo, Response, WasmMsg,
 };
-use white_whale_std::pool_network::asset::{Asset, AssetInfo};
+use white_whale_std::pool_network::asset::AssetInfo;
 use white_whale_std::vault_network::vault::PaybackAmountResponse;
 
 use crate::err::{StdResult, VaultRouterError};
+use crate::state::ACTIVE_LOAN;
 
-pub fn complete_loan(
-    deps: DepsMut,
-    env: Env,
-    info: MessageInfo,
-    initiator: Addr,
-    assets: Vec<(String, Asset)>,
-) -> StdResult<Response> {
+pub fn complete_loan(deps: DepsMut, env: Env, info: MessageInfo) -> StdResult<Response> {
     // check that the contract itself is executing this message
     if info.sender != env.contract.address {
         return Err(VaultRouterError::Unauthorized {});
     }
 
+    // settle only the loan the router started, once every asset has been loaned
+    let loan = ACTIVE_LOAN
+        .may_load(deps.storage)?
+        .ok_or(VaultRouterError::Unauthorized {})?;
+    if loan.loans_received as usize != loan.loaned_assets.len() {
+        return Err(VaultRouterError::Unauthorized {});
+    }
+    ACTIVE_LOAN.remove(deps.storage);
+    let initiator = loan.initiator;
+
     let mut attributes = vec![];
 
     // pay back loans and profit
-    let messages: Vec<Vec<CosmosMsg>> = assets
+    let messages: Vec<Vec<CosmosMsg>> = loan
+        .loaned_assets
         .into_iter()
-        .map(|(vault, loaned_asset)| {
+        .zip(loan.pre_loan_balances)
+        .map(|((vault, loaned_asset), pre_loan_balance)| {
             let payback_amount: PaybackAmountResponse = deps.querier.query_wasm_smart(
                 vault.clone(),
                 &white_whale_std::vault_network::vault::QueryMsg::GetPaybackAmount {
@@ -53,11 +59,13 @@ pub fn complete_loan(
                 }
             };
 
+            // what the router held before the loan is not the initiator's profit
             let profit_amount = final_amount
-                .checked_sub(payback_amount.payback_amount)
+                .checked_sub(pre_loan_balance)
+                .and_then(|gained| gained.checked_sub(payback_amount.payback_amount))
                 .map_err(|_| VaultRouterError::NegativeProfit {
                     input: loaned_asset.clone(),
-                    output_amount: final_amount,
+                    output_amount: final_amount.saturating_sub(pre_loan_balance),
                     required_amount: payback_amount.payback_amount,
                 })?;
 
@@ -121,48 +129,101 @@ pub fn complete_loan(
 
 #[cfg(test)]
 mod tests {
-    use cosmwasm_std::{coin, coins, Uint128};
-    use cw_multi_test::Executor;
+    use cosmwasm_std::{coin, coins, to_json_binary, Addr, CosmosMsg, Uint128, WasmMsg};
+    use cw_multi_test::{App, Executor};
     use white_whale_std::pool_network::asset::{Asset, AssetInfo};
     use white_whale_std::vault_network::vault_router::ExecuteMsg;
 
     use crate::{
         err::VaultRouterError,
         tests::{
-            mock_admin, mock_app_with_balance, mock_creator,
+            create_dummy_contract, mock_admin, mock_app_with_balance, mock_creator,
             mock_instantiate::{app_mock_instantiate, AppInstantiateResponse},
         },
     };
 
+    fn uluna(amount: u128) -> Asset {
+        Asset {
+            amount: Uint128::new(amount),
+            info: AssetInfo::NativeToken {
+                denom: "uluna".to_string(),
+            },
+        }
+    }
+
+    /// A payload that sends `amount` uluna to the router from a dummy contract funded by the admin.
+    fn native_repayment(app: &mut App, router: &Addr, amount: u128) -> Vec<CosmosMsg> {
+        let dummy = create_dummy_contract(app);
+        app.send_tokens(mock_admin(), dummy.clone(), &coins(amount, "uluna"))
+            .unwrap();
+        vec![WasmMsg::Execute {
+            contract_addr: dummy.into_string(),
+            msg: to_json_binary(&crate::tests::ExecuteMsg::Send {
+                to_address: router.clone(),
+                amount: coins(amount, "uluna"),
+            })
+            .unwrap(),
+            funds: vec![],
+        }
+        .into()]
+    }
+
+    /// A payload in which the router pulls `amount` tokens from the admin (who approved it).
+    fn token_repayment(app: &mut App, token: &Addr, router: &Addr, amount: u128) -> Vec<CosmosMsg> {
+        app.execute_contract(
+            mock_admin(),
+            token.clone(),
+            &cw20::Cw20ExecuteMsg::IncreaseAllowance {
+                spender: router.to_string(),
+                amount: Uint128::new(amount),
+                expires: None,
+            },
+            &[],
+        )
+        .unwrap();
+        vec![WasmMsg::Execute {
+            contract_addr: token.to_string(),
+            msg: to_json_binary(&cw20::Cw20ExecuteMsg::TransferFrom {
+                owner: mock_admin().to_string(),
+                recipient: router.to_string(),
+                amount: Uint128::new(amount),
+            })
+            .unwrap(),
+            funds: vec![],
+        }
+        .into()]
+    }
+
+    fn token_balance(app: &App, token: &Addr, address: &Addr) -> u128 {
+        let res: cw20::BalanceResponse = app
+            .wrap()
+            .query_wasm_smart(
+                token,
+                &cw20::Cw20QueryMsg::Balance {
+                    address: address.to_string(),
+                },
+            )
+            .unwrap();
+        res.balance.u128()
+    }
+
     #[test]
     fn does_handle_native_zero_profit_loan() {
         let mut app = mock_app_with_balance(vec![(mock_admin(), coins(10_532, "uluna"))]);
-
         let AppInstantiateResponse {
             router_addr,
             native_vault_addr,
             ..
         } = app_mock_instantiate(&mut app);
 
-        // should succeed at paying back loan
-        // first give the router the 500 + 32 payback amount
-        app.send_tokens(mock_admin(), router_addr.clone(), &coins(532, "uluna"))
-            .unwrap();
-
+        // the payload brings back the 32 fee on top of the 500 loan
+        let msgs = native_repayment(&mut app, &router_addr, 32);
         app.execute_contract(
-            router_addr.clone(),
+            mock_creator().sender,
             router_addr,
-            &ExecuteMsg::CompleteLoan {
-                initiator: mock_creator().sender,
-                loaned_assets: vec![(
-                    native_vault_addr.clone().into_string(),
-                    Asset {
-                        amount: Uint128::new(500),
-                        info: AssetInfo::NativeToken {
-                            denom: "uluna".to_string(),
-                        },
-                    },
-                )],
+            &ExecuteMsg::FlashLoan {
+                assets: vec![uluna(500)],
+                msgs,
             },
             &[],
         )
@@ -173,52 +234,38 @@ mod tests {
             app.wrap()
                 .query_balance(native_vault_addr, "uluna")
                 .unwrap(),
-            coin(10_532, "uluna")
+            coin(10_032, "uluna")
         );
     }
 
     #[test]
     fn does_handle_native_profit_loan() {
-        let mut app = mock_app_with_balance(vec![(mock_admin(), coins(11_000, "uluna"))]);
-
+        let mut app = mock_app_with_balance(vec![(mock_admin(), coins(10_500, "uluna"))]);
         let AppInstantiateResponse {
             router_addr,
             native_vault_addr,
             ..
         } = app_mock_instantiate(&mut app);
 
-        // should succeed at paying back loan
-        // payback amount is 532, but there is an excess profit of 468
-        app.send_tokens(mock_admin(), router_addr.clone(), &coins(1_000, "uluna"))
-            .unwrap();
-
+        // payback amount is 532, but the payload brings an excess profit of 468
+        let msgs = native_repayment(&mut app, &router_addr, 500);
         app.execute_contract(
-            router_addr.clone(),
+            mock_creator().sender,
             router_addr,
-            &ExecuteMsg::CompleteLoan {
-                initiator: mock_creator().sender,
-                loaned_assets: vec![(
-                    native_vault_addr.clone().into_string(),
-                    Asset {
-                        amount: Uint128::new(500),
-                        info: AssetInfo::NativeToken {
-                            denom: "uluna".to_string(),
-                        },
-                    },
-                )],
+            &ExecuteMsg::FlashLoan {
+                assets: vec![uluna(500)],
+                msgs,
             },
             &[],
         )
         .unwrap();
 
-        // native vault should have the 10k deposit + 532 returned from loan
         assert_eq!(
             app.wrap()
                 .query_balance(native_vault_addr, "uluna")
                 .unwrap(),
-            coin(10_532, "uluna")
+            coin(10_032, "uluna")
         );
-
         // profit should have been returned back to loan creator
         assert_eq!(
             app.wrap()
@@ -231,7 +278,6 @@ mod tests {
     #[test]
     fn does_handle_token_zero_profit_loan() {
         let mut app = mock_app_with_balance(vec![(mock_admin(), coins(10_000, "uluna"))]);
-
         let AppInstantiateResponse {
             router_addr,
             token_addr,
@@ -239,55 +285,29 @@ mod tests {
             ..
         } = app_mock_instantiate(&mut app);
 
-        // should succeed at paying back loan
-        // first give the router the 500 + 32 payback amount
+        let msgs = token_repayment(&mut app, &token_addr, &router_addr, 32);
         app.execute_contract(
-            mock_admin(),
-            token_addr.clone(),
-            &cw20::Cw20ExecuteMsg::Transfer {
-                recipient: router_addr.clone().into_string(),
-                amount: Uint128::new(532),
-            },
-            &[],
-        )
-        .unwrap();
-
-        app.execute_contract(
-            router_addr.clone(),
+            mock_creator().sender,
             router_addr,
-            &ExecuteMsg::CompleteLoan {
-                initiator: mock_creator().sender,
-                loaned_assets: vec![(
-                    token_vault_addr.clone().into_string(),
-                    Asset {
-                        amount: Uint128::new(500),
-                        info: AssetInfo::Token {
-                            contract_addr: token_addr.clone().into_string(),
-                        },
+            &ExecuteMsg::FlashLoan {
+                assets: vec![Asset {
+                    amount: Uint128::new(500),
+                    info: AssetInfo::Token {
+                        contract_addr: token_addr.to_string(),
                     },
-                )],
+                }],
+                msgs,
             },
             &[],
         )
         .unwrap();
 
-        // token vault should have the 10k deposit + 532 returned from loan
-        let vault_balance: cw20::BalanceResponse = app
-            .wrap()
-            .query_wasm_smart(
-                token_addr,
-                &cw20::Cw20QueryMsg::Balance {
-                    address: token_vault_addr.into_string(),
-                },
-            )
-            .unwrap();
-        assert_eq!(vault_balance.balance.u128(), 10_532);
+        assert_eq!(token_balance(&app, &token_addr, &token_vault_addr), 10_032);
     }
 
     #[test]
     fn does_handle_token_profit_loan() {
         let mut app = mock_app_with_balance(vec![(mock_admin(), coins(10_000, "uluna"))]);
-
         let AppInstantiateResponse {
             router_addr,
             token_addr,
@@ -295,117 +315,64 @@ mod tests {
             ..
         } = app_mock_instantiate(&mut app);
 
-        // should succeed at paying back loan
-        // payback amount is 532, but there is an excess profit of 468
+        let msgs = token_repayment(&mut app, &token_addr, &router_addr, 500);
         app.execute_contract(
-            mock_admin(),
-            token_addr.clone(),
-            &cw20::Cw20ExecuteMsg::Transfer {
-                recipient: router_addr.clone().into_string(),
-                amount: Uint128::new(1_000),
-            },
-            &[],
-        )
-        .unwrap();
-
-        app.execute_contract(
-            router_addr.clone(),
+            mock_creator().sender,
             router_addr,
-            &ExecuteMsg::CompleteLoan {
-                initiator: mock_creator().sender,
-                loaned_assets: vec![(
-                    token_vault_addr.clone().into_string(),
-                    Asset {
-                        amount: Uint128::new(500),
-                        info: AssetInfo::Token {
-                            contract_addr: token_addr.clone().into_string(),
-                        },
+            &ExecuteMsg::FlashLoan {
+                assets: vec![Asset {
+                    amount: Uint128::new(500),
+                    info: AssetInfo::Token {
+                        contract_addr: token_addr.to_string(),
                     },
-                )],
+                }],
+                msgs,
             },
             &[],
         )
         .unwrap();
 
-        // token vault should have the 10k deposit + 532 returned from loan
-        let vault_balance: cw20::BalanceResponse = app
-            .wrap()
-            .query_wasm_smart(
-                token_addr.clone(),
-                &cw20::Cw20QueryMsg::Balance {
-                    address: token_vault_addr.into_string(),
-                },
-            )
-            .unwrap();
-        assert_eq!(vault_balance.balance.u128(), 10_532);
-
+        assert_eq!(token_balance(&app, &token_addr, &token_vault_addr), 10_032);
         // profit should have been returned back to loan creator
-        let user_balance: cw20::BalanceResponse = app
-            .wrap()
-            .query_wasm_smart(
-                token_addr,
-                &cw20::Cw20QueryMsg::Balance {
-                    address: mock_creator().sender.into_string(),
-                },
-            )
-            .unwrap();
-        assert_eq!(user_balance.balance.u128(), 468);
+        assert_eq!(
+            token_balance(&app, &token_addr, &mock_creator().sender),
+            468
+        );
     }
 
     #[test]
     fn does_error_on_negative_profit() {
         let mut app = mock_app_with_balance(vec![(mock_admin(), coins(10_005, "uluna"))]);
+        let AppInstantiateResponse { router_addr, .. } = app_mock_instantiate(&mut app);
 
-        let AppInstantiateResponse {
-            router_addr,
-            native_vault_addr,
-            ..
-        } = app_mock_instantiate(&mut app);
-
-        // give the router 5 uluna
-        app.send_tokens(mock_admin(), router_addr.clone(), &coins(5, "uluna"))
-            .unwrap();
-
-        // now try to complete loan
+        // the payload only brings back 5 of the 66 fee
+        let msgs = native_repayment(&mut app, &router_addr, 5);
         let err = app
             .execute_contract(
-                router_addr.clone(),
+                mock_creator().sender,
                 router_addr,
-                &ExecuteMsg::CompleteLoan {
-                    initiator: mock_creator().sender,
-                    loaned_assets: vec![(
-                        native_vault_addr.into_string(),
-                        Asset {
-                            amount: Uint128::new(1_000),
-                            info: AssetInfo::NativeToken {
-                                denom: "uluna".to_string(),
-                            },
-                        },
-                    )],
+                &ExecuteMsg::FlashLoan {
+                    assets: vec![uluna(1_000)],
+                    msgs,
                 },
                 &[],
             )
             .unwrap_err();
 
         assert_eq!(
-            err.downcast::<VaultRouterError>().unwrap(),
+            err.root_cause().to_string(),
             VaultRouterError::NegativeProfit {
-                input: Asset {
-                    amount: Uint128::new(1_000),
-                    info: AssetInfo::NativeToken {
-                        denom: "uluna".to_string()
-                    }
-                },
-                output_amount: Uint128::new(5),
+                input: uluna(1_000),
+                output_amount: Uint128::new(1_005),
                 required_amount: Uint128::new(1_066)
             }
+            .to_string()
         );
     }
 
     #[test]
     fn does_require_authorization() {
         let mut app = mock_app_with_balance(vec![(mock_admin(), coins(10_000, "uluna"))]);
-
         let AppInstantiateResponse {
             router_addr,
             native_vault_addr,
@@ -419,15 +386,7 @@ mod tests {
                 router_addr,
                 &ExecuteMsg::CompleteLoan {
                     initiator: mock_creator().sender,
-                    loaned_assets: vec![(
-                        native_vault_addr.into_string(),
-                        Asset {
-                            amount: Uint128::new(1_000),
-                            info: AssetInfo::NativeToken {
-                                denom: "uluna".to_string(),
-                            },
-                        },
-                    )],
+                    loaned_assets: vec![(native_vault_addr.into_string(), uluna(1_000))],
                 },
                 &[],
             )
@@ -436,6 +395,78 @@ mod tests {
         assert_eq!(
             err.downcast::<VaultRouterError>().unwrap(),
             VaultRouterError::Unauthorized {}
+        );
+    }
+
+    // Audit fix: a CompleteLoan the router did not start (e.g. smuggled into a payload) pays nothing.
+    #[test]
+    fn rejects_complete_loan_without_active_loan() {
+        let mut app = mock_app_with_balance(vec![(mock_admin(), coins(11_000, "uluna"))]);
+        let AppInstantiateResponse {
+            router_addr,
+            native_vault_addr,
+            ..
+        } = app_mock_instantiate(&mut app);
+        app.send_tokens(mock_admin(), router_addr.clone(), &coins(1_000, "uluna"))
+            .unwrap();
+
+        let err = app
+            .execute_contract(
+                router_addr.clone(),
+                router_addr,
+                &ExecuteMsg::CompleteLoan {
+                    initiator: mock_creator().sender,
+                    loaned_assets: vec![(native_vault_addr.into_string(), uluna(1))],
+                },
+                &[],
+            )
+            .unwrap_err();
+        assert_eq!(
+            err.downcast::<VaultRouterError>().unwrap(),
+            VaultRouterError::Unauthorized {}
+        );
+    }
+
+    // Audit fix: funds the router already held are not paid out as the initiator's profit.
+    #[test]
+    fn does_not_sweep_pre_existing_router_balance() {
+        let mut app = mock_app_with_balance(vec![(mock_admin(), coins(11_032, "uluna"))]);
+        let AppInstantiateResponse {
+            router_addr,
+            native_vault_addr,
+            ..
+        } = app_mock_instantiate(&mut app);
+        // someone else's funds stranded in the router
+        app.send_tokens(mock_admin(), router_addr.clone(), &coins(1_000, "uluna"))
+            .unwrap();
+
+        let msgs = native_repayment(&mut app, &router_addr, 32);
+        app.execute_contract(
+            mock_creator().sender,
+            router_addr.clone(),
+            &ExecuteMsg::FlashLoan {
+                assets: vec![uluna(500)],
+                msgs,
+            },
+            &[],
+        )
+        .unwrap();
+
+        assert_eq!(
+            app.wrap()
+                .query_balance(native_vault_addr, "uluna")
+                .unwrap(),
+            coin(10_032, "uluna")
+        );
+        assert_eq!(
+            app.wrap()
+                .query_balance(mock_creator().sender, "uluna")
+                .unwrap(),
+            coin(0, "uluna")
+        );
+        assert_eq!(
+            app.wrap().query_balance(router_addr, "uluna").unwrap(),
+            coin(1_000, "uluna")
         );
     }
 }

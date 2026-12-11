@@ -94,6 +94,10 @@ pub fn parse_tx(raw: &[u8]) -> Result<ParsedTx, ContractError> {
     let _locktime = p.take(4)?;
 
     let legacy = if is_segwit { serialize_legacy_from_segwit(raw)? } else { raw.to_vec() };
+    // A 64-byte legacy body hashes like a merkle internal node; refuse it.
+    if legacy.len() == 64 {
+        return Err(ContractError::InvalidTx { reason: "64-byte tx is ambiguous with a merkle internal node".into() });
+    }
     let txid = dsha256(&legacy);
 
     Ok(ParsedTx { txid, inputs, outputs })

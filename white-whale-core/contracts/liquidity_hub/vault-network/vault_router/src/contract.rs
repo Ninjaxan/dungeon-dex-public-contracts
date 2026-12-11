@@ -34,29 +34,14 @@ pub fn instantiate(
 #[cfg_attr(not(feature = "library"), entry_point)]
 pub fn execute(deps: DepsMut, env: Env, info: MessageInfo, msg: ExecuteMsg) -> StdResult<Response> {
     match msg {
-        ExecuteMsg::FlashLoan { assets, msgs } => flash_loan(deps, info, assets, msgs),
+        ExecuteMsg::FlashLoan { assets, msgs } => flash_loan(deps, env, info, assets, msgs),
+        // the continuation fields of NextLoan / CompleteLoan are ignored: they come from ACTIVE_LOAN
         ExecuteMsg::NextLoan {
-            initiator,
             source_vault,
             source_vault_asset_info: source_vault_asset,
-            payload,
-            to_loan,
-            loaned_assets,
-        } => next_loan(
-            deps,
-            env,
-            info,
-            payload,
-            initiator,
-            source_vault,
-            source_vault_asset,
-            to_loan,
-            loaned_assets,
-        ),
-        ExecuteMsg::CompleteLoan {
-            initiator,
-            loaned_assets,
-        } => complete_loan(deps, env, info, initiator, loaned_assets),
+            ..
+        } => next_loan(deps, env, info, source_vault, source_vault_asset),
+        ExecuteMsg::CompleteLoan { .. } => complete_loan(deps, env, info),
         ExecuteMsg::UpdateConfig {
             owner,
             vault_factory_addr,

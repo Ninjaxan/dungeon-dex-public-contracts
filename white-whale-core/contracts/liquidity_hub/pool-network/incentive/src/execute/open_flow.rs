@@ -191,13 +191,18 @@ pub fn open_flow(
         }
     }
 
-    // verify that not too many flows have been made for this LP token
+    // verify that not too many flows are active for this LP token. Closed and expired flows stay
+    // stored for pending claims but no longer take a slot (audit 2026-12-11).
+    // ponytail: inactive flows are never pruned, so FLOWS grows by one per paid flow; prune fully
+    // claimed ended flows if claim gas ever matters.
+    let current_epoch = helpers::get_current_epoch(deps.as_ref())?;
     let flows = u64::try_from(
         FLOWS
             .range(deps.storage, None, None, Order::Ascending)
             .collect::<StdResult<Vec<_>>>()?
             .into_iter()
-            .len(),
+            .filter(|(_, flow)| helpers::get_flow_end_epoch(flow) > current_epoch)
+            .count(),
     )
     .map_err(|_| StdError::generic_err("Failed to parse flow count"))?;
     if flows >= incentive_factory_config.max_concurrent_flows {
@@ -349,7 +354,6 @@ pub fn open_flow(
         }
     }
 
-    let current_epoch = helpers::get_current_epoch(deps.as_ref())?;
     let end_epoch = end_epoch.unwrap_or(
         current_epoch
             .checked_add(DEFAULT_FLOW_DURATION)

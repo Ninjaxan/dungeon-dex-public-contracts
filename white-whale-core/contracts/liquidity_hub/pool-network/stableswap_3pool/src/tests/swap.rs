@@ -95,7 +95,7 @@ fn try_native_to_token() {
             },
         ],
         token_code_id: 10u64,
-        asset_decimals: [6u8, 8u8, 10u8],
+        asset_decimals: [6u8, 6u8, 6u8],
         pool_fees: PoolFee {
             protocol_fee: Fee {
                 share: Decimal::from_ratio(1u128, 1000u128),
@@ -452,7 +452,7 @@ fn try_swap_invalid_token() {
             },
         ],
         token_code_id: 10u64,
-        asset_decimals: [6u8, 8u8, 10u8],
+        asset_decimals: [6u8, 6u8, 6u8],
         pool_fees: PoolFee {
             protocol_fee: Fee {
                 share: Decimal::from_ratio(1u128, 1000u128),
@@ -565,7 +565,7 @@ fn try_token_to_native() {
             },
         ],
         token_code_id: 10u64,
-        asset_decimals: [8u8, 8u8, 10u8],
+        asset_decimals: [6u8, 6u8, 6u8],
         pool_fees: PoolFee {
             protocol_fee: Fee {
                 share: Decimal::from_ratio(1u128, 1000u128),
@@ -944,7 +944,7 @@ fn test_swap_to_third_party() {
             },
         ],
         token_code_id: 10u64,
-        asset_decimals: [6u8, 8u8, 10u8],
+        asset_decimals: [6u8, 6u8, 6u8],
         pool_fees: PoolFee {
             protocol_fee: Fee {
                 share: Decimal::from_ratio(1u128, 1000u128),

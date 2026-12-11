@@ -65,11 +65,9 @@ pub fn parse_tx(raw: &[u8]) -> Result<ParsedTx, ContractError> {
     // output script, and the deposit/destination scripts are 34-byte P2WSH), but
     // that is incidental — it would silently become exploitable if the custody
     // script ever got shorter. Make the defence explicit instead of lucky.
-    if raw.len() == 64 {
-        return Err(ContractError::InvalidTx {
-            reason: "64-byte tx is ambiguous with a merkle internal node".into(),
-        });
-    }
+    // The guard is applied to the LEGACY serialization that is actually
+    // hashed (below), not to the wire bytes: witness data would otherwise pad
+    // a 64-byte legacy body past this check.
 
     let mut p = Parser::new(raw);
 
@@ -147,6 +145,11 @@ pub fn parse_tx(raw: &[u8]) -> Result<ParsedTx, ContractError> {
     } else {
         raw.to_vec()
     };
+    if legacy.len() == 64 {
+        return Err(ContractError::InvalidTx {
+            reason: "64-byte tx is ambiguous with a merkle internal node".into(),
+        });
+    }
     let txid = dsha256(&legacy);
 
     Ok(ParsedTx { txid, inputs, outputs })
@@ -275,13 +278,31 @@ mod tests {
     /// inclusion proof for an internal node masquerade as a real tx.
     #[test]
     fn rejects_64_byte_tx_ambiguous_with_merkle_node() {
-        let blob = [0x11u8; 64];
-        let err = parse_tx(&blob).unwrap_err();
-        match err {
-            ContractError::InvalidTx { reason } => {
-                assert!(reason.contains("64-byte"), "unexpected reason: {reason}");
+        // A well-formed legacy tx whose serialization is exactly 64 bytes:
+        // version(4) + nin(1) + input(41) + nout(1) + value(8) + len(1) + 4-byte script + locktime(4).
+        let mut legacy = vec![1, 0, 0, 0, 1];
+        legacy.extend_from_slice(&[0x22u8; 36]);
+        legacy.push(0);
+        legacy.extend_from_slice(&[0xff; 4]);
+        legacy.push(1);
+        legacy.extend_from_slice(&1000u64.to_le_bytes());
+        legacy.extend_from_slice(&[4, 0x51, 0x52, 0x53, 0x54]);
+        legacy.extend_from_slice(&[0; 4]);
+        assert_eq!(legacy.len(), 64);
+        // The same tx with a witness: wire length > 64, but it hashes the
+        // same 64-byte legacy body, so it must be refused too.
+        let mut segwit = legacy[..4].to_vec();
+        segwit.extend_from_slice(&[0x00, 0x01]);
+        segwit.extend_from_slice(&legacy[4..60]);
+        segwit.extend_from_slice(&[0x01, 0x01, 0xAA]);
+        segwit.extend_from_slice(&legacy[60..]);
+        for blob in [legacy, segwit] {
+            match parse_tx(&blob).unwrap_err() {
+                ContractError::InvalidTx { reason } => {
+                    assert!(reason.contains("64-byte"), "unexpected reason: {reason}");
+                }
+                other => panic!("expected InvalidTx, got {other:?}"),
             }
-            other => panic!("expected InvalidTx, got {other:?}"),
         }
         // 63 and 65 bytes are not ambiguous — they must fail for ordinary
         // parse reasons, not be blanket-rejected by the length guard.

@@ -18,6 +18,10 @@ pub fn close_position(
     info: MessageInfo,
     unbonding_duration: u64,
 ) -> Result<Response, ContractError> {
+    let current_epoch = helpers::get_current_epoch(deps.as_ref())?;
+    // fix the epoch-start global weight before this close can change it (audit 2026-12-11)
+    super::ensure_global_weight_snapshot(deps.storage, current_epoch)?;
+
     //query and check if the user has pending rewards
     let rewards_query_result = get_rewards(deps.as_ref(), info.sender.clone().into_string());
 
@@ -75,8 +79,6 @@ pub fn close_position(
         .unwrap_or_default();
     user_weight = user_weight.saturating_sub(weight_to_reduce);
     ADDRESS_WEIGHT.save(deps.storage, info.sender.clone(), &user_weight)?;
-
-    let current_epoch = helpers::get_current_epoch(deps.as_ref())?;
 
     // store new user weight in history for the next epoch
     ADDRESS_WEIGHT_HISTORY.update::<_, StdError>(

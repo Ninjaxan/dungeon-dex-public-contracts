@@ -11,12 +11,11 @@ pub fn assert_admin(deps: Deps, env: &Env, sender: &Addr) -> Result<(), Contract
     let contract_info = deps
         .querier
         .query_wasm_contract_info(env.contract.address.clone())?;
-    if let Some(admin) = contract_info.admin {
-        if sender != deps.api.addr_validate(admin.as_str())? {
-            return Err(ContractError::Unauthorized {});
-        }
+    // without a contract admin nobody may change the swap routes
+    match contract_info.admin {
+        Some(admin) if sender == deps.api.addr_validate(admin.as_str())? => Ok(()),
+        _ => Err(ContractError::Unauthorized {}),
     }
-    Ok(())
 }
 
 /// This function returns the key for a given swap route by computing the offer

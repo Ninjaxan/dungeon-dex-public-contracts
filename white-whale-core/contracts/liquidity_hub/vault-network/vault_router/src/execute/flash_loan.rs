@@ -1,11 +1,11 @@
-use cosmwasm_std::{to_json_binary, CosmosMsg, DepsMut, MessageInfo, Response, WasmMsg};
+use cosmwasm_std::{to_json_binary, CosmosMsg, DepsMut, Env, MessageInfo, Response, WasmMsg};
 
 use white_whale_std::pool_network::asset::Asset;
 use white_whale_std::vault_network::vault_router::ExecuteMsg;
 
 use crate::{
     err::{StdResult, VaultRouterError},
-    state::CONFIG,
+    state::{ActiveLoan, ACTIVE_LOAN, CONFIG},
 };
 
 /// Performs a flash-loan by finding the vault addresses, loaning the assets,
@@ -13,11 +13,17 @@ use crate::{
 /// vault.
 pub fn flash_loan(
     deps: DepsMut,
+    env: Env,
     info: MessageInfo,
     assets: Vec<Asset>,
     msgs: Vec<CosmosMsg>,
 ) -> StdResult<Response> {
     let config = CONFIG.load(deps.storage)?;
+
+    // a payload may not start another loan that would replace the active one
+    if ACTIVE_LOAN.exists(deps.storage) {
+        return Err(VaultRouterError::LoanInProgress {});
+    }
 
     if assets.len() > 1 {
         return Err(VaultRouterError::NestedFlashLoansDisabled {});
@@ -47,32 +53,56 @@ pub fn flash_loan(
     let mut messages: Vec<CosmosMsg> = vec![];
 
     // run all the loans
-    if let Some(((vault, asset), next_vaults)) = vaults.split_first() {
-        messages.push(
-            WasmMsg::Execute {
-                contract_addr: vault.to_string(),
-                msg: to_json_binary(
-                    &white_whale_std::vault_network::vault::ExecuteMsg::FlashLoan {
-                        amount: asset.amount,
-                        msg: to_json_binary(&ExecuteMsg::NextLoan {
-                            initiator: info.sender,
-                            source_vault: vault.to_string(),
-                            source_vault_asset_info: asset.info.clone(),
-                            to_loan: next_vaults.to_vec(),
-                            payload: msgs,
-                            loaned_assets: vaults,
-                        })?,
-                    },
-                )?,
-                funds: vec![],
-            }
-            .into(),
-        );
+    if let Some((vault, asset)) = vaults.first() {
+        messages.push(vault_loan_msg(&info.sender, vault, asset)?);
+
+        // record the loan in trusted state, including what the router already held of each asset
+        let pre_loan_balances = vaults
+            .iter()
+            .map(|(_, asset)| {
+                asset
+                    .info
+                    .query_pool(&deps.querier, deps.api, env.contract.address.clone())
+            })
+            .collect::<cosmwasm_std::StdResult<Vec<_>>>()?;
+        ACTIVE_LOAN.save(
+            deps.storage,
+            &ActiveLoan {
+                initiator: info.sender,
+                loaned_assets: vaults,
+                pre_loan_balances,
+                payload: msgs,
+                loans_received: 0,
+            },
+        )?;
     }
 
     Ok(Response::new()
         .add_messages(messages)
         .add_attributes(vec![("method", "flash_loan")]))
+}
+
+/// Asks `vault` to flash-loan `asset` to the router and call back with `NextLoan`. Only the source
+/// vault fields of the callback are read; the rest of the loan comes from [ACTIVE_LOAN].
+pub fn vault_loan_msg(initiator: &cosmwasm_std::Addr, vault: &str, asset: &Asset) -> StdResult<CosmosMsg> {
+    Ok(WasmMsg::Execute {
+        contract_addr: vault.to_string(),
+        msg: to_json_binary(
+            &white_whale_std::vault_network::vault::ExecuteMsg::FlashLoan {
+                amount: asset.amount,
+                msg: to_json_binary(&ExecuteMsg::NextLoan {
+                    initiator: initiator.clone(),
+                    source_vault: vault.to_string(),
+                    source_vault_asset_info: asset.info.clone(),
+                    to_loan: vec![],
+                    payload: vec![],
+                    loaned_assets: vec![],
+                })?,
+            },
+        )?,
+        funds: vec![],
+    }
+    .into())
 }
 
 #[cfg(test)]

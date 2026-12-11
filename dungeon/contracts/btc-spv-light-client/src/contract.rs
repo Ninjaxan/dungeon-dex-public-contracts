@@ -48,6 +48,10 @@ pub fn instantiate(
     EPOCH_START_TIME.save(deps.storage, &parsed.time)?;
     let submitter = deps.api.addr_validate(&msg.submitter)?;
     SUBMITTER.save(deps.storage, &submitter)?;
+    if let Some(o) = &msg.owner {
+        OWNER.save(deps.storage, &deps.api.addr_validate(o)?)?;
+    }
+    store_prior_headers(deps.storage, msg.genesis_height, &parsed, &msg.prior_headers)?;
 
     Ok(Response::new()
         .add_attribute("action", "instantiate")
@@ -64,7 +68,65 @@ pub fn execute(
 ) -> Result<Response, ContractError> {
     match msg {
         ExecuteMsg::SubmitHeaders { headers } => exec_submit_headers(deps, env, info, headers),
+        ExecuteMsg::Rollback { to_height } => exec_rollback(deps, info, to_height),
     }
+}
+
+/// Verify `priors` (oldest first) hash-link into `anchor`, then store them at
+/// the heights just below it. Exactly `min(10, anchor_height)` are required.
+fn store_prior_headers(
+    storage: &mut dyn Storage,
+    anchor_height: u32,
+    anchor: &ParsedHeader,
+    priors: &[crate::header::BtcHeader],
+) -> Result<(), ContractError> {
+    let need = anchor_height.min(10) as usize;
+    if priors.len() != need {
+        return Err(ContractError::InvalidPriorHeaders {
+            reason: format!("expected {need}, got {}", priors.len()),
+        });
+    }
+    let mut next = *anchor;
+    for (i, h) in priors.iter().enumerate().rev() {
+        let p = ParsedHeader::from_hex(&h.raw_hex)?;
+        if p.block_hash != next.prev_hash {
+            return Err(ContractError::InvalidPriorHeaders {
+                reason: format!("header {i} does not link to its successor"),
+            });
+        }
+        next = p;
+    }
+    for (i, h) in priors.iter().enumerate() {
+        HEADERS.save(storage, anchor_height - need as u32 + i as u32, h)?;
+    }
+    Ok(())
+}
+
+/// Authenticated rollback (audit F-d52cbce114). A single orphaned header used
+/// to pin the client forever; the owner can now drop it and let the relayer
+/// replay the best chain through the normal consensus checks.
+/// ponytail: no on-chain fork choice; add cumulative-work branches if manual
+/// rollbacks become frequent.
+fn exec_rollback(deps: DepsMut, info: MessageInfo, to_height: u32) -> Result<Response, ContractError> {
+    let owner = OWNER.may_load(deps.storage)?.ok_or(ContractError::Unauthorized {})?;
+    if info.sender != owner {
+        return Err(ContractError::Unauthorized {});
+    }
+    let tip = TIP_HEIGHT.load(deps.storage)?;
+    let min = GENESIS_HEIGHT
+        .load(deps.storage)?
+        .max(EPOCH_START_HEIGHT.load(deps.storage)?);
+    if to_height < min || to_height >= tip {
+        return Err(ContractError::InvalidRollback { to_height, min, tip });
+    }
+    for h in (to_height + 1)..=tip {
+        HEADERS.remove(deps.storage, h);
+    }
+    TIP_HEIGHT.save(deps.storage, &to_height)?;
+    Ok(Response::new()
+        .add_attribute("action", "rollback")
+        .add_attribute("from_height", tip.to_string())
+        .add_attribute("to_height", to_height.to_string()))
 }
 
 /// Append `headers` to the chain. Each must (a) parse as a valid 80-byte
@@ -186,12 +248,18 @@ fn exec_submit_headers(
 }
 
 fn median_time_past(storage: &dyn Storage, tip_height: u32) -> Result<u32, ContractError> {
+    // The full 11-block window, including the authenticated pre-anchor headers
+    // stored at instantiate / checkpoint (audit F-644b87afac). Only legacy
+    // deployments without them fall back to the shorter stored suffix.
     let genesis = GENESIS_HEIGHT.load(storage)?;
-    let start = tip_height.saturating_sub(10).max(genesis);
-    let mut times = Vec::with_capacity((tip_height - start + 1) as usize);
+    let start = tip_height.saturating_sub(10);
+    let mut times = Vec::with_capacity(11);
     for height in start..=tip_height {
-        let header = HEADERS.load(storage, height)?;
-        times.push(ParsedHeader::from_hex(&header.raw_hex)?.time);
+        match HEADERS.may_load(storage, height)? {
+            Some(header) => times.push(ParsedHeader::from_hex(&header.raw_hex)?.time),
+            None if height < genesis => continue,
+            None => return Err(ContractError::NoChain {}),
+        }
     }
     times.sort_unstable();
     Ok(times[times.len() / 2])
@@ -208,54 +276,55 @@ pub fn migrate(deps: DepsMut, msg: crate::msg::MigrateMsg) -> Result<Response, C
         SUBMITTER.save(deps.storage, &deps.api.addr_validate(&s)?)?;
     }
 
-    let mut removed = 0u32;
-    if let Some(rewind_to) = msg.rewind_to {
-        let tip = TIP_HEIGHT.load(deps.storage)?;
-        let genesis = GENESIS_HEIGHT.load(deps.storage)?;
-        if rewind_to < genesis {
-            return Err(ContractError::HeightBelowGenesis { height: rewind_to, genesis });
+    // Retained headers may have been authored by the legacy permissionless
+    // submitter, so their difficulty bits prove nothing (audit F-5a84703c3c).
+    // Hardening is only (re)activated from an independently trusted checkpoint:
+    // everything above it is dropped and must be replayed through the full
+    // SubmitHeaders checks (linkage, exact retargets, MTP, PoW).
+    let hardened = CONSENSUS_HARDENED.may_load(deps.storage)?.unwrap_or(false);
+    let Some(cp) = msg.trusted_checkpoint else {
+        if msg.rewind_to.is_some() || !hardened {
+            return Err(ContractError::TrustedCheckpointRequired {});
         }
-        if rewind_to > tip {
-            return Err(ContractError::HeightAboveTip { height: rewind_to, tip });
-        }
-        // Re-verify the anchor under the NEW floor so we can't rewind onto
-        // another forged header.
-        let anchor = HEADERS.load(deps.storage, rewind_to)?;
-        ParsedHeader::from_hex(&anchor.raw_hex)?.verify_pow()?;
-        for h in (rewind_to + 1)..=tip {
-            HEADERS.remove(deps.storage, h);
-            removed += 1;
-        }
-        TIP_HEIGHT.save(deps.storage, &rewind_to)?;
-    }
-
-
-    // Activate exact difficulty validation from the current complete epoch.
-    // The live post-incident chain has crossed a boundary since its mid-epoch
-    // anchor, so the epoch-start header is present and future retargets can be
-    // computed without trusting the relayer.
-    let tip = TIP_HEIGHT.load(deps.storage)?;
-    let genesis = GENESIS_HEIGHT.load(deps.storage)?;
-    let epoch_start = tip - (tip % RETARGET_INTERVAL);
-    if epoch_start < genesis {
-        return Err(ContractError::RetargetCheckpointUnavailable {
-            epoch_start,
-            genesis,
+        return Ok(Response::new()
+            .add_attribute("action", "migrate")
+            .add_attribute("consensus_hardened", "true"));
+    };
+    if msg.rewind_to.is_some_and(|r| r != cp.height) {
+        return Err(ContractError::CheckpointMismatch {
+            reason: "rewind_to must equal the checkpoint height".into(),
         });
     }
-    let epoch_header = ParsedHeader::from_hex(&HEADERS.load(deps.storage, epoch_start)?.raw_hex)?;
-    let current_bits = epoch_header.bits;
-    for height in epoch_start..=tip {
-        let parsed = ParsedHeader::from_hex(&HEADERS.load(deps.storage, height)?.raw_hex)?;
-        if parsed.bits != current_bits {
-            return Err(ContractError::UnexpectedDifficulty {
-                height,
-                expected: current_bits,
-                got: parsed.bits,
-            });
-        }
-        parsed.verify_pow()?;
+    let tip = TIP_HEIGHT.load(deps.storage)?;
+    let genesis = GENESIS_HEIGHT.load(deps.storage)?;
+    if cp.height % RETARGET_INTERVAL != 0 {
+        return Err(ContractError::GenesisNotRetargetBoundary { height: cp.height });
     }
+    if cp.height < genesis {
+        return Err(ContractError::HeightBelowGenesis { height: cp.height, genesis });
+    }
+    if cp.height > tip {
+        return Err(ContractError::HeightAboveTip { height: cp.height, tip });
+    }
+    let epoch_header = ParsedHeader::from_hex(&HEADERS.load(deps.storage, cp.height)?.raw_hex)?;
+    if !epoch_header
+        .block_hash_display()
+        .eq_ignore_ascii_case(cp.block_hash_display.trim())
+    {
+        return Err(ContractError::CheckpointMismatch {
+            reason: format!("stored header at {} is {}", cp.height, epoch_header.block_hash_display()),
+        });
+    }
+    epoch_header.verify_pow()?;
+    store_prior_headers(deps.storage, cp.height, &epoch_header, &cp.prior_headers)?;
+    let mut removed = 0u32;
+    for h in (cp.height + 1)..=tip {
+        HEADERS.remove(deps.storage, h);
+        removed += 1;
+    }
+    let epoch_start = cp.height;
+    let current_bits = epoch_header.bits;
+    TIP_HEIGHT.save(deps.storage, &epoch_start)?;
     CONSENSUS_HARDENED.save(deps.storage, &true)?;
     CURRENT_BITS.save(deps.storage, &current_bits)?;
     EPOCH_START_HEIGHT.save(deps.storage, &epoch_start)?;
@@ -333,6 +402,13 @@ fn query_verify_tx_inclusion(
     let tx_hash = parse_hash_hex(&tx_id_hex)
         .map_err(|e| cosmwasm_std::StdError::generic_err(e.to_string()))?;
 
+    // Bound the work BEFORE decoding/hashing (audit F-856a673087): same 32
+    // level limit as the canonical helper.
+    if merkle_proof.len() > 32 {
+        return Err(cosmwasm_std::StdError::generic_err(
+            ContractError::InvalidMerkleProof {}.to_string(),
+        ));
+    }
     let siblings: Vec<[u8; HASH_LEN]> = merkle_proof
         .iter()
         .map(|s| parse_hash_hex(s))
@@ -415,6 +491,8 @@ mod tests {
                 genesis_header: BtcHeader { raw_hex: GENESIS_HEADER_HEX.into() },
                 genesis_height: 0,
                 submitter: "relayer".into(),
+                prior_headers: vec![],
+                owner: None,
             },
         )
         .unwrap();
@@ -438,6 +516,8 @@ mod tests {
             genesis_header: bad,
             genesis_height: 800_000,
             submitter: "relayer".into(),
+            prior_headers: vec![],
+            owner: None,
         };
         let res = instantiate(deps.as_mut(), mock_env(), info, msg);
         assert!(res.is_err());
@@ -570,5 +650,125 @@ mod tests {
         )
         .unwrap_err();
         assert!(matches!(err, ContractError::HeaderTooFarInFuture { height: 1, .. }));
+    }
+
+    // ── Audit 2026-12-11 regressions ────────────────────────────────────
+    const GENESIS_HASH_DISPLAY: &str =
+        "000000000019d6689c085ae165831e934ff763ae46a2a6c172b3f1b60a8ce26f";
+
+    fn submit_block_1(deps: DepsMut) {
+        execute(
+            deps,
+            mock_env(),
+            mock_info("relayer", &[]),
+            ExecuteMsg::SubmitHeaders {
+                headers: vec![BtcHeader { raw_hex: BLOCK_1_HEADER_HEX.into() }],
+            },
+        )
+        .unwrap();
+    }
+
+    fn cp(hash: &str) -> Option<crate::msg::TrustedCheckpoint> {
+        Some(crate::msg::TrustedCheckpoint {
+            height: 0,
+            block_hash_display: hash.into(),
+            prior_headers: vec![],
+        })
+    }
+
+    fn mig(cp: Option<crate::msg::TrustedCheckpoint>) -> crate::msg::MigrateMsg {
+        crate::msg::MigrateMsg { rewind_to: None, submitter: None, owner: None, trusted_checkpoint: cp }
+    }
+
+    #[test]
+    fn migration_only_hardens_from_a_trusted_checkpoint() {
+        let mut deps = real_genesis();
+        submit_block_1(deps.as_mut());
+        // Legacy, un-hardened state: retained headers are not trusted.
+        CONSENSUS_HARDENED.save(deps.as_mut().storage, &false).unwrap();
+        assert_eq!(migrate(deps.as_mut(), mig(None)).unwrap_err(), ContractError::TrustedCheckpointRequired {});
+        assert!(matches!(
+            migrate(deps.as_mut(), mig(cp(&"00".repeat(32)))).unwrap_err(),
+            ContractError::CheckpointMismatch { .. }
+        ));
+        migrate(deps.as_mut(), mig(cp(GENESIS_HASH_DISPLAY))).unwrap();
+        // Rewound to the checkpoint; later headers must be replayed.
+        assert_eq!(TIP_HEIGHT.load(deps.as_ref().storage).unwrap(), 0);
+        assert!(HEADERS.may_load(deps.as_ref().storage, 1).unwrap().is_none());
+        assert!(CONSENSUS_HARDENED.load(deps.as_ref().storage).unwrap());
+        submit_block_1(deps.as_mut());
+    }
+
+    #[test]
+    fn owner_rollback_unpins_an_orphaned_tip() {
+        let mut deps = real_genesis();
+        OWNER.save(deps.as_mut().storage, &cosmwasm_std::Addr::unchecked("owner")).unwrap();
+        submit_block_1(deps.as_mut());
+        let rb = |to_height| ExecuteMsg::Rollback { to_height };
+        assert_eq!(
+            execute(deps.as_mut(), mock_env(), mock_info("relayer", &[]), rb(0)).unwrap_err(),
+            ContractError::Unauthorized {}
+        );
+        execute(deps.as_mut(), mock_env(), mock_info("owner", &[]), rb(0)).unwrap();
+        assert_eq!(TIP_HEIGHT.load(deps.as_ref().storage).unwrap(), 0);
+        submit_block_1(deps.as_mut()); // replay succeeds
+        assert!(matches!(
+            execute(deps.as_mut(), mock_env(), mock_info("owner", &[]), rb(1)).unwrap_err(),
+            ContractError::InvalidRollback { .. }
+        ));
+    }
+
+    fn header_with_time(t: u32) -> BtcHeader {
+        let mut raw = hex::decode(GENESIS_HEADER_HEX).unwrap();
+        raw[68..72].copy_from_slice(&t.to_le_bytes());
+        BtcHeader { raw_hex: hex::encode(raw) }
+    }
+
+    #[test]
+    fn median_time_past_uses_pre_anchor_headers() {
+        let mut deps = mock_dependencies();
+        GENESIS_HEIGHT.save(deps.as_mut().storage, &10).unwrap();
+        for h in 0..10u32 {
+            HEADERS.save(deps.as_mut().storage, h, &header_with_time(100 + h)).unwrap();
+        }
+        HEADERS.save(deps.as_mut().storage, 10, &header_with_time(1000)).unwrap();
+        HEADERS.save(deps.as_mut().storage, 11, &header_with_time(500)).unwrap();
+        // Truncated at the anchor the "median" would be 1000 and a valid
+        // Bitcoin timestamp of 600 would be rejected.
+        let m = median_time_past(deps.as_ref().storage, 11).unwrap();
+        assert!(m < 600, "median {m}");
+    }
+
+    #[test]
+    fn prior_headers_must_link_into_the_anchor() {
+        let mut deps = mock_dependencies();
+        let anchor = ParsedHeader::from_hex(BLOCK_1_HEADER_HEX).unwrap();
+        let good = vec![BtcHeader { raw_hex: GENESIS_HEADER_HEX.into() }];
+        store_prior_headers(deps.as_mut().storage, 1, &anchor, &good).unwrap();
+        assert!(matches!(
+            store_prior_headers(deps.as_mut().storage, 1, &anchor, &[header_with_time(7)]),
+            Err(ContractError::InvalidPriorHeaders { .. })
+        ));
+        assert!(matches!(
+            store_prior_headers(deps.as_mut().storage, 2016, &anchor, &good),
+            Err(ContractError::InvalidPriorHeaders { .. })
+        ));
+    }
+
+    #[test]
+    fn inclusion_query_rejects_deep_proof_before_decoding() {
+        let deps = real_genesis();
+        let err = query(
+            deps.as_ref(),
+            mock_env(),
+            QueryMsg::VerifyTxInclusion {
+                tx_id_hex: "00".repeat(32),
+                merkle_proof: vec!["zz".into(); 33],
+                position_bits: 0,
+                block_height: 0,
+            },
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("merkle proof invalid"), "{err}");
     }
 }

@@ -45,6 +45,14 @@ pub fn instantiate(
 ) -> Result<Response, ContractError> {
     set_contract_version(deps.storage, CONTRACT_NAME, CONTRACT_VERSION)?;
 
+    // The stableswap invariant works on raw base units, so assets with different decimals would be
+    // valued incorrectly. Only pools whose assets share the same precision are supported.
+    if msg.asset_decimals[0] != msg.asset_decimals[1]
+        || msg.asset_decimals[0] != msg.asset_decimals[2]
+    {
+        return Err(ContractError::AssetDecimalsMismatch {});
+    }
+
     let trio_info: &TrioInfoRaw = &TrioInfoRaw {
         contract_addr: deps.api.addr_canonicalize(env.contract.address.as_str())?,
         liquidity_token: AssetInfoRaw::NativeToken {
@@ -141,6 +149,13 @@ pub fn execute(
             receiver,
         } => commands::provide_liquidity(deps, env, info, assets, slippage_tolerance, receiver),
         ExecuteMsg::WithdrawLiquidity {} => {
+            // check if the withdrawal feature is enabled
+            if !CONFIG.load(deps.storage)?.feature_toggle.withdrawals_enabled {
+                return Err(ContractError::OperationDisabled(
+                    "withdraw_liquidity".to_string(),
+                ));
+            }
+
             // validate that the asset sent is the token factory LP token
             let trio_info = TRIO_INFO.load(deps.storage)?;
             let lp_token_denom = match trio_info.liquidity_token {

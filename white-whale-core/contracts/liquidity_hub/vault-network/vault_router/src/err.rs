@@ -34,6 +34,9 @@ pub enum VaultRouterError {
 
     #[error("Nested flash-loans are disabled")]
     NestedFlashLoansDisabled {},
+
+    #[error("A flash-loan is already in progress")]
+    LoanInProgress {},
 }
 
 impl From<semver::Error> for VaultRouterError {

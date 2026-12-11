@@ -436,3 +436,54 @@ fn custom_recipient_receives_output() {
     assert_eq!(balance_of(&s.app, USER, "uusdc"), 0);
     assert_eq!(balance_of(&s.app, TREASURY, "uusdc"), 2000);
 }
+
+#[test]
+fn preexisting_router_balance_is_never_swept() {
+    // 5000 uusdc is stranded in the router (mistaken transfer / airdrop).
+    let (mut s, pools) = setup(
+        vec![coin(1000, "udgn")],
+        vec![("p_dgn_usdc", vec![coin(10_000, "uusdc")])],
+        vec![("p_dgn_usdc", "udgn", "uusdc", 2, 1)],
+    );
+    s.app
+        .sudo(cw_multi_test::SudoMsg::Bank(cw_multi_test::BankSudo::Mint {
+            to_address: s.router.to_string(),
+            amount: vec![coin(5000, "uusdc")],
+        }))
+        .unwrap();
+    let op = SwapOperation {
+        pool_address: pools["p_dgn_usdc"].to_string(),
+        offer_denom: "udgn".into(),
+        ask_denom: "uusdc".into(),
+    };
+    // Stray funds cannot subsidize an underperforming swap.
+    assert!(s
+        .app
+        .execute_contract(
+            Addr::unchecked(USER),
+            s.router.clone(),
+            &ExecuteMsg::ExecuteSwapOperations {
+                operations: vec![op.clone()],
+                minimum_receive: Some(Uint128::new(3000)),
+                to: None,
+                max_spread: None,
+            },
+            &[coin(1000, "udgn")],
+        )
+        .is_err());
+    s.app
+        .execute_contract(
+            Addr::unchecked(USER),
+            s.router.clone(),
+            &ExecuteMsg::ExecuteSwapOperations {
+                operations: vec![op],
+                minimum_receive: None,
+                to: None,
+                max_spread: None,
+            },
+            &[coin(1000, "udgn")],
+        )
+        .unwrap();
+    assert_eq!(balance_of(&s.app, USER, "uusdc"), 2000);
+    assert_eq!(balance_of(&s.app, s.router.as_str(), "uusdc"), 5000);
+}

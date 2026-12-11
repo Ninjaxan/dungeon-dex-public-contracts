@@ -2,6 +2,7 @@ use cosmwasm_std::{Decimal256, Deps, Uint128, Uint256};
 
 use white_whale_std::pool_network::{asset::Asset, incentive::RewardsResponse};
 
+use crate::claim::EPOCH_CLAIM_CAP;
 use crate::error::ContractError;
 use crate::helpers;
 use crate::helpers::{get_flow_asset_amount_at_epoch, get_flow_current_end_epoch};
@@ -72,7 +73,9 @@ pub fn get_rewards(deps: Deps, address: String) -> Result<RewardsResponse, Contr
         let mut flow_emitted_tokens = flow.emitted_tokens.clone();
         let mut total_reward = Uint128::zero();
 
-        for epoch_id in first_claimable_epoch..=current_epoch {
+        // Same cap as claim (audit 2026-12-11): bounds the scan of an old start_epoch, and the
+        // result stays exactly what a claim would pay.
+        for epoch_id in (first_claimable_epoch..=current_epoch).take(EPOCH_CLAIM_CAP as usize) {
             // check if the flow is active in this epoch
             if epoch_id < flow.start_epoch {
                 // the flow is not active yet, skip

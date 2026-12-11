@@ -219,6 +219,8 @@ fn setup() -> (TfApp, Addr, Addr) {
             genesis_header: BtcHeader { raw_hex: BITCOIN_GENESIS_HEADER_HEX.into() },
             genesis_height: 0,
             submitter: ADMIN.into(),
+            prior_headers: vec![],
+            owner: None,
         },
         &[],
         "btc-spv",
@@ -366,6 +368,8 @@ fn cap_blocks_mint_over_limit() {
             genesis_header: BtcHeader { raw_hex: BITCOIN_GENESIS_HEADER_HEX.into() },
             genesis_height: 0,
             submitter: ADMIN.into(),
+            prior_headers: vec![],
+            owner: None,
         },
         &[], "btc-spv", None,
     ).unwrap();

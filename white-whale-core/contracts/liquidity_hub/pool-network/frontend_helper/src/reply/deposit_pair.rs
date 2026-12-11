@@ -1,12 +1,32 @@
-use cosmwasm_std::{to_json_binary, DepsMut, Env, Reply, Response, WasmMsg};
+use cosmwasm_std::{coin, to_json_binary, Deps, DepsMut, Env, Reply, Response, Uint128, WasmMsg};
 use white_whale_std::pool_network::{
     asset::AssetInfo, frontend_helper::TempState, incentive::QueryPosition,
 };
 
 use crate::{
     error::ContractError,
-    state::{CONFIG, TEMP_STATE},
+    state::{CONFIG, LP_BALANCE_BEFORE, TEMP_STATE},
 };
+
+/// The helper's current balance of the given LP token.
+pub fn lp_balance(deps: Deps, env: &Env, lp_token: &AssetInfo) -> Result<Uint128, ContractError> {
+    Ok(match lp_token {
+        AssetInfo::NativeToken { denom } => {
+            deps.querier
+                .query_balance(env.contract.address.clone(), denom)?
+                .amount
+        }
+        AssetInfo::Token { contract_addr } => {
+            let balance: cw20::BalanceResponse = deps.querier.query_wasm_smart(
+                contract_addr.clone(),
+                &cw20::Cw20QueryMsg::Balance {
+                    address: env.contract.address.to_string(),
+                },
+            )?;
+            balance.balance
+        }
+    })
+}
 
 /// The reply ID for submessages after depositing to the pair contract.
 pub const DEPOSIT_PAIR_REPLY_ID: u64 = 1;
@@ -24,6 +44,9 @@ pub fn deposit_pair(deps: DepsMut, env: Env, msg: Reply) -> Result<Response, Con
         receiver,
         pair_addr,
     } = TEMP_STATE.load(deps.storage)?;
+    let lp_balance_before = LP_BALANCE_BEFORE.load(deps.storage)?;
+    TEMP_STATE.remove(deps.storage);
+    LP_BALANCE_BEFORE.remove(deps.storage);
 
     // now perform the incentive position creation
     let config = CONFIG.load(deps.storage)?;
@@ -50,40 +73,29 @@ pub fn deposit_pair(deps: DepsMut, env: Env, msg: Reply) -> Result<Response, Con
         Ok,
     )?;
 
-    // compute current LP token amount
+    // only the LP tokens minted by this deposit belong to the receiver, not anything already held
+    let lp_amount = lp_balance(deps.as_ref(), &env, &pair_info.liquidity_token)?
+        .checked_sub(lp_balance_before)
+        .map_err(cosmwasm_std::StdError::from)?;
     let mut messages = vec![];
     let mut funds = vec![];
-    let lp_amount = match pair_info.liquidity_token {
+    match pair_info.liquidity_token {
         AssetInfo::NativeToken { denom } => {
-            // ask the bank module
-            let balance = deps.querier.query_balance(env.contract.address, denom)?;
-
             // add the funds to the message
-            funds.push(balance.clone());
-
-            balance.amount
+            funds.push(coin(lp_amount.u128(), denom));
         }
         AssetInfo::Token { contract_addr } => {
-            let balance: cw20::BalanceResponse = deps.querier.query_wasm_smart(
-                contract_addr.clone(),
-                &cw20::Cw20QueryMsg::Balance {
-                    address: env.contract.address.into_string(),
-                },
-            )?;
-
             // add a message to increase allowance on the incentive contract
             // to spend our new LP tokens
             messages.push(WasmMsg::Execute {
                 contract_addr,
                 msg: to_json_binary(&cw20::Cw20ExecuteMsg::IncreaseAllowance {
                     spender: incentive_address.to_string(),
-                    amount: balance.balance,
+                    amount: lp_amount,
                     expires: None,
                 })?,
                 funds: vec![],
             });
-
-            balance.balance
         }
     };
 

@@ -45,6 +45,9 @@ pub enum ContractError {
 
     #[error("The token factory feature is not enabled")]
     TokenFactoryNotEnabled {},
+
+    #[error("All pool assets must have the same number of decimals")]
+    AssetDecimalsMismatch {},
 }
 
 impl From<semver::Error> for ContractError {

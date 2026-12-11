@@ -17,7 +17,7 @@ use crate::error::ContractError;
 use crate::error::ContractError::MigrateInvalidVersion;
 use crate::reply;
 use crate::reply::deposit_pair::DEPOSIT_PAIR_REPLY_ID;
-use crate::state::{CONFIG, TEMP_STATE};
+use crate::state::{CONFIG, LP_BALANCE_BEFORE, TEMP_STATE};
 
 // version info for migration info
 const CONTRACT_NAME: &str = "white_whale-frontend-helper";
@@ -56,12 +56,27 @@ pub fn execute(
             slippage_tolerance,
             unbonding_duration,
         } => {
+            // a nested Deposit (e.g. from a malicious token callback) must not replace the pending one
+            if TEMP_STATE.exists(deps.storage) {
+                return Err(ContractError::DepositInProgress {});
+            }
+
+            let pair_addr = deps.api.addr_validate(&pair_address)?;
+            let pair_info: white_whale_std::pool_network::asset::PairInfo =
+                deps.querier.query_wasm_smart(
+                    pair_addr.clone(),
+                    &white_whale_std::pool_network::pair::QueryMsg::Pair {},
+                )?;
+            let lp_balance_before =
+                reply::deposit_pair::lp_balance(deps.as_ref(), &env, &pair_info.liquidity_token)?;
+            LP_BALANCE_BEFORE.save(deps.storage, &lp_balance_before)?;
+
             TEMP_STATE.save(
                 deps.storage,
                 &TempState {
                     unbonding_duration,
                     receiver: info.sender.clone(),
-                    pair_addr: deps.api.addr_validate(&pair_address)?,
+                    pair_addr,
                 },
             )?;
 
@@ -203,6 +218,10 @@ pub fn migrate(deps: DepsMut, _env: Env, _msg: MigrateMsg) -> Result<Response, C
             new_version: version,
         });
     }
+
+    // earlier versions never cleared the deposit context; a stale one would now block every Deposit
+    TEMP_STATE.remove(deps.storage);
+    LP_BALANCE_BEFORE.remove(deps.storage);
 
     set_contract_version(deps.storage, CONTRACT_NAME, CONTRACT_VERSION)?;
     Ok(Response::default())

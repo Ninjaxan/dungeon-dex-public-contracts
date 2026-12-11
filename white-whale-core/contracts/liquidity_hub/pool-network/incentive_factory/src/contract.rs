@@ -178,12 +178,53 @@ pub fn migrate(deps: DepsMut, _env: Env, _msg: MigrateMsg) -> Result<Response, C
         });
     }
 
-    // Reset the owner so owner-gated ops (update_config, RemoveIncentive, etc) can be called.
-    use crate::state::CONFIG;
-    let mut cfg = CONFIG.load(deps.storage)?;
-    cfg.owner = deps.api.addr_validate("dungeon13x4pynlp86prhcmtns742kgsgu7pjtzj72eycc")?;
-    CONFIG.save(deps.storage, &cfg)?;
+    // Audit 2026-12-11: migrate used to overwrite the owner with a hard-coded wallet (now
+    // compromised). The owner is left as is; transfer it with UpdateConfig if ever needed.
 
     set_contract_version(deps.storage, CONTRACT_NAME, CONTRACT_VERSION)?;
     Ok(Response::default().add_attributes(vec![("action", "migrate".to_string())]))
+}
+
+#[cfg(test)]
+mod tests {
+    use cosmwasm_std::testing::{mock_dependencies, mock_env, mock_info};
+    use cosmwasm_std::{Addr, Uint128};
+    use white_whale_std::pool_network::asset::{Asset, AssetInfo};
+
+    use super::*;
+
+    #[test]
+    // Audit 2026-12-11 (F-05fb03a7c2): migrate must keep the existing owner.
+    fn migrate_keeps_owner() {
+        let mut deps = mock_dependencies();
+        instantiate(
+            deps.as_mut(),
+            mock_env(),
+            mock_info("realowner", &[]),
+            InstantiateMsg {
+                fee_collector_addr: "feecollector".to_string(),
+                fee_distributor_addr: "feedistributor".to_string(),
+                create_flow_fee: Asset {
+                    info: AssetInfo::NativeToken {
+                        denom: "uwhale".to_string(),
+                    },
+                    amount: Uint128::new(1_000),
+                },
+                max_concurrent_flows: 7,
+                incentive_code_id: 1,
+                max_flow_epoch_buffer: 14,
+                min_unbonding_duration: 86400,
+                max_unbonding_duration: 259200,
+            },
+        )
+        .unwrap();
+        set_contract_version(deps.as_mut().storage, CONTRACT_NAME, "0.0.1").unwrap();
+
+        migrate(deps.as_mut(), mock_env(), MigrateMsg {}).unwrap();
+
+        assert_eq!(
+            CONFIG.load(deps.as_ref().storage).unwrap().owner,
+            Addr::unchecked("realowner")
+        );
+    }
 }

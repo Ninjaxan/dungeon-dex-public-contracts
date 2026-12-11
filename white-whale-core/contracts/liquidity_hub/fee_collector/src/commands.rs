@@ -13,7 +13,9 @@ use white_whale_std::pool_network::router;
 use white_whale_std::pool_network::router::SwapOperation;
 use white_whale_std::vault_network::vault_factory::VaultsResponse;
 
-use crate::contract::{FEES_AGGREGATION_REPLY_ID, FEES_COLLECTION_REPLY_ID};
+use crate::contract::{
+    AGGREGATION_SWAP_REPLY_ID, FEES_AGGREGATION_REPLY_ID, FEES_COLLECTION_REPLY_ID,
+};
 use crate::queries::query_distribution_asset;
 use crate::state::{read_temporal_asset_infos, store_temporal_asset_info, CONFIG, TMP_EPOCH};
 use crate::ContractError;
@@ -178,19 +180,34 @@ pub fn update_config(
 }
 
 const MINIMUM_AGGREGABLE_BALANCE: Uint128 = Uint128::new(1_000u128);
+/// Max spread per hop and tolerance below the router's own quote for fee swaps (audit 2026-12-11,
+/// was a 50% spread and no minimum receive).
+/// ponytail: same-block quote, so it bounds slippage, not a pre-manipulated pool; an oracle floor
+/// is the upgrade if fee balances grow large.
+const AGGREGATION_MAX_SPREAD: Decimal = Decimal::percent(5);
 
 /// Aggregates the fees collected into the given asset_info.
 pub fn aggregate_fees(
     mut deps: DepsMut,
+    info: MessageInfo,
     env: Env,
     aggregate_fees_for: FeesFor,
 ) -> Result<Response, ContractError> {
     let config: Config = CONFIG.load(deps.storage)?;
 
+    // Audit 2026-12-11: only this contract (via ForwardFees), the fee distributor or the owner may
+    // force fee swaps; it used to be anyone, at a time of their choosing.
+    if info.sender != env.contract.address
+        && info.sender != config.fee_distributor
+        && info.sender != config.owner
+    {
+        return Err(ContractError::Unauthorized {});
+    }
+
     // query fee collector to get the distribution asset
     let ask_asset_info = query_distribution_asset(deps.as_ref())?;
 
-    let mut aggregate_fees_messages: Vec<CosmosMsg> = Vec::new();
+    let mut aggregate_fees_messages: Vec<SubMsg> = Vec::new();
 
     match aggregate_fees_for {
         FeesFor::Contracts { .. } => return Err(ContractError::InvalidContractsFeeAggregation {}),
@@ -199,6 +216,15 @@ pub fn aggregate_fees(
             factory_type,
         } => {
             let factory = deps.api.addr_validate(factory_addr.as_str())?;
+
+            // only the configured factories, never a caller-supplied one that lists any asset
+            let configured = match factory_type {
+                FactoryType::Vault { .. } => &config.vault_factory,
+                FactoryType::Pool { .. } => &config.pool_factory,
+            };
+            if factory != *configured {
+                return Err(ContractError::Unauthorized {});
+            }
 
             match factory_type {
                 FactoryType::Vault { start_after, limit } => {
@@ -255,7 +281,7 @@ pub fn aggregate_fees(
                 if balance_response.balance > Uint128::zero() {
                     // if balance is greater than zero, some swap will occur
                     // Increase the allowance for the cw20 token so the router can perform the swap
-                    aggregate_fees_messages.push(CosmosMsg::Wasm(WasmMsg::Execute {
+                    aggregate_fees_messages.push(SubMsg::new(WasmMsg::Execute {
                         contract_addr: contract_addr.to_string(),
                         msg: to_json_binary(&Cw20ExecuteMsg::IncreaseAllowance {
                             spender: config.pool_router.to_string(),
@@ -292,13 +318,6 @@ pub fn aggregate_fees(
 
             match operations_res {
                 Ok(operations) => {
-                    let execute_swap_operations_msg =
-                        to_json_binary(&router::ExecuteMsg::ExecuteSwapOperations {
-                            operations: operations.clone(),
-                            minimum_receive: None,
-                            to: None,
-                            max_spread: Some(Decimal::percent(50u64)),
-                        })?;
                     let operations_simulation: StdResult<router::SimulateSwapOperationsResponse> =
                         deps.querier.query(&QueryRequest::Wasm(WasmQuery::Smart {
                             contract_addr: config.pool_router.to_string(),
@@ -309,13 +328,22 @@ pub fn aggregate_fees(
                         }));
 
                     match operations_simulation {
-                        Ok(_) => {
+                        Ok(simulation) => {
                             if balance < MINIMUM_AGGREGABLE_BALANCE {
                                 continue;
                             }
+                            let execute_swap_operations_msg =
+                                to_json_binary(&router::ExecuteMsg::ExecuteSwapOperations {
+                                    operations: operations.clone(),
+                                    minimum_receive: Some(
+                                        simulation.amount * (Decimal::one() - AGGREGATION_MAX_SPREAD),
+                                    ),
+                                    to: None,
+                                    max_spread: Some(AGGREGATION_MAX_SPREAD),
+                                })?;
                             match offer_asset_info.clone() {
                                 AssetInfo::Token { contract_addr } => {
-                                    aggregate_fees_messages.push(CosmosMsg::Wasm(
+                                    aggregate_fees_messages.push(SubMsg::reply_on_error(
                                         WasmMsg::Execute {
                                             contract_addr,
                                             funds: vec![],
@@ -325,10 +353,11 @@ pub fn aggregate_fees(
                                                 msg: execute_swap_operations_msg,
                                             })?,
                                         },
+                                        AGGREGATION_SWAP_REPLY_ID,
                                     ));
                                 }
                                 AssetInfo::NativeToken { denom } => {
-                                    aggregate_fees_messages.push(CosmosMsg::Wasm(
+                                    aggregate_fees_messages.push(SubMsg::reply_on_error(
                                         WasmMsg::Execute {
                                             contract_addr: config.pool_router.to_string(),
                                             funds: vec![Coin {
@@ -337,6 +366,7 @@ pub fn aggregate_fees(
                                             }],
                                             msg: execute_swap_operations_msg,
                                         },
+                                        AGGREGATION_SWAP_REPLY_ID,
                                     ));
                                 }
                             };
@@ -356,7 +386,7 @@ pub fn aggregate_fees(
 
     Ok(Response::default()
         .add_attribute("action", "aggregate_fees")
-        .add_messages(aggregate_fees_messages))
+        .add_submessages(aggregate_fees_messages))
 }
 
 /// Forwards the fees to the fee distributor.

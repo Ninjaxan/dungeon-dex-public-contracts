@@ -156,4 +156,13 @@ pub enum ContractError {
 
     #[error("redemption not allowed: requested {requested} sat, allowance {allowance} sat")]
     RedemptionNotAllowed { requested: u64, allowance: u64 },
+
+    #[error("withdrawal {id} has no committed payout txid — CommitWithdrawalPayout first")]
+    PayoutNotCommitted { id: u64 },
+
+    #[error("withdrawal {id} already has a committed payout txid")]
+    PayoutAlreadyCommitted { id: u64 },
+
+    #[error("tx {txid} is not the payout committed for withdrawal {id}")]
+    PayoutTxidMismatch { id: u64, txid: String },
 }

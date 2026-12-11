@@ -57,4 +57,7 @@ pub enum ContractError {
 
     #[error("custody script in wbtc-mint config is invalid hex: {reason}")]
     BadCustodyScript { reason: String },
+
+    #[error("bridge exposure {exposure_sat} sat exceeds the cap {cap_sat} sat backed by the remaining bond — withdrawal held")]
+    ExposureExceedsCap { exposure_sat: u64, cap_sat: u64 },
 }

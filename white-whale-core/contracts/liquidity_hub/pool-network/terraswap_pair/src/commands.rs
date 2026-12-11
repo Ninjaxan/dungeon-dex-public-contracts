@@ -648,28 +648,23 @@ pub fn collect_protocol_fees(deps: DepsMut) -> Result<Response, ContractError> {
 
     // get the collected protocol fees so far
     let protocol_fees = COLLECTED_PROTOCOL_FEES.load(deps.storage)?;
-    // reset the collected protocol fees
-    COLLECTED_PROTOCOL_FEES.save(
-        deps.storage,
-        &vec![
-            Asset {
-                info: protocol_fees[0].clone().info,
-                amount: Uint128::zero(),
-            },
-            Asset {
-                info: protocol_fees[1].clone().info,
-                amount: Uint128::zero(),
-            },
-        ],
-    )?;
 
     let mut messages: Vec<CosmosMsg> = Vec::new();
+    let mut remaining_fees: Vec<Asset> = Vec::with_capacity(protocol_fees.len());
     for protocol_fee in protocol_fees {
-        // prevents sending protocol fees if the amount is less than the minimum collectable balance
+        // prevents sending protocol fees if the amount is less than the minimum collectable balance.
+        // Only the fees actually sent are reset; smaller balances stay accrued for a later collection.
         if protocol_fee.amount > MINIMUM_COLLECTABLE_BALANCE {
+            remaining_fees.push(Asset {
+                info: protocol_fee.info.clone(),
+                amount: Uint128::zero(),
+            });
             messages.push(protocol_fee.into_msg(config.fee_collector_addr.clone())?);
+        } else {
+            remaining_fees.push(protocol_fee);
         }
     }
+    COLLECTED_PROTOCOL_FEES.save(deps.storage, &remaining_fees)?;
 
     Ok(Response::default()
         .add_attribute("action", "collect_protocol_fees")

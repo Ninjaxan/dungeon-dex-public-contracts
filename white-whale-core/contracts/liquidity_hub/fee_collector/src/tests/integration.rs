@@ -88,7 +88,7 @@ fn collect_all_factories_cw20_fees_successfully() {
             },
             &[],
             "pool_router",
-            None,
+            Some(creator.sender.to_string()), // router needs an admin to add routes
         )
         .unwrap();
 
@@ -435,7 +435,7 @@ fn collect_all_factories_cw20_fees_successfully() {
             owner: None,
             pool_router: None,
             fee_distributor: Some(fee_distributor_address.to_string()),
-            pool_factory: None,
+            pool_factory: Some(pool_factory_address.to_string()),
             vault_factory: None,
             take_rate: None,
             take_rate_dao_address: None,
@@ -1097,7 +1097,7 @@ fn collect_pools_native_fees_successfully() {
             },
             &[],
             "pool_router",
-            None,
+            Some(creator.sender.to_string()), // router needs an admin to add routes
         )
         .unwrap();
 
@@ -1430,7 +1430,7 @@ fn collect_pools_native_fees_successfully() {
             owner: None,
             pool_router: None,
             fee_distributor: Some(fee_distributor_address.to_string()),
-            pool_factory: None,
+            pool_factory: Some(pool_factory_address.to_string()),
             vault_factory: None,
             take_rate: None,
             take_rate_dao_address: None,
@@ -2502,7 +2502,7 @@ fn aggregate_fees_for_vault() {
             },
             &[],
             "pool_router",
-            None,
+            Some(creator.sender.to_string()), // router needs an admin to add routes
         )
         .unwrap();
 
@@ -2515,7 +2515,7 @@ fn aggregate_fees_for_vault() {
             pool_router: Some(pool_router_address.to_string()),
             fee_distributor: None,
             pool_factory: None,
-            vault_factory: None,
+            vault_factory: Some(vault_factory_address.to_string()),
             take_rate: None,
             take_rate_dao_address: None,
             is_take_rate_active: None,
@@ -2842,7 +2842,7 @@ fn aggregate_fees_for_vault() {
             .value,
     );
 
-    // provide liquidity to the pool
+    // provide liquidity to the pool, deep enough that the fee swap stays inside the 5% aggregation spread (audit 2026-12-11)
     app.execute_contract(
         creator.sender.clone(),
         pool_address,
@@ -2852,13 +2852,13 @@ fn aggregate_fees_for_vault() {
                     info: AssetInfo::NativeToken {
                         denom: "uatom".to_string(),
                     },
-                    amount: Uint128::new(50_000u128),
+                    amount: Uint128::new(50_000_000u128),
                 },
                 Asset {
                     info: AssetInfo::NativeToken {
                         denom: "ujuno".to_string(),
                     },
-                    amount: Uint128::new(50_000u128),
+                    amount: Uint128::new(50_000_000u128),
                 },
             ],
             slippage_tolerance: None,
@@ -2867,11 +2867,11 @@ fn aggregate_fees_for_vault() {
         &[
             Coin {
                 denom: "uatom".to_string(),
-                amount: Uint128::new(50_000u128),
+                amount: Uint128::new(50_000_000u128),
             },
             Coin {
                 denom: "ujuno".to_string(),
-                amount: Uint128::new(50_000u128),
+                amount: Uint128::new(50_000_000u128),
             },
         ],
     )
@@ -3079,7 +3079,7 @@ fn collect_and_distribute_fees_successfully() {
             },
             &[],
             "pool_router",
-            None,
+            Some(creator.sender.to_string()), // router needs an admin to add routes
         )
         .unwrap();
 
@@ -3095,7 +3095,7 @@ fn collect_and_distribute_fees_successfully() {
             },
             &[],
             "pool_router",
-            None,
+            Some(creator.sender.to_string()), // router needs an admin to add routes
         )
         .unwrap();
 
@@ -3499,7 +3499,7 @@ fn collect_and_dist_fees_where_one_bonder_is_increasing_weight_no_claims_until_e
             },
             &[],
             "pool_router",
-            None,
+            Some(creator.sender.to_string()), // router needs an admin to add routes
         )
         .unwrap();
 
@@ -3515,7 +3515,7 @@ fn collect_and_dist_fees_where_one_bonder_is_increasing_weight_no_claims_until_e
             },
             &[],
             "pool_router",
-            None,
+            Some(creator.sender.to_string()), // router needs an admin to add routes
         )
         .unwrap();
 
@@ -4150,7 +4150,8 @@ fn collect_and_dist_fees_where_one_bonder_is_increasing_weight_no_claims_until_e
     // // Verify amount
     assert_eq!(
         uwhale_balance_after_claiming - uwhale_balance_before_claiming,
-        Uint128::new(660u128)
+        // audit 2026-12-11 (whale_lair bond fix): was 660, the 500 just bonded got retroactive weight
+        Uint128::new(550u128)
     );
     user_1_claims.push(uwhale_balance_after_claiming - uwhale_balance_before_claiming);
 
@@ -4319,11 +4320,13 @@ fn collect_and_dist_fees_where_one_bonder_is_increasing_weight_no_claims_until_e
     // Print claims
     println!("User 1 claims: {:?}", user_1_claims);
     println!("User 2 claims: {:?}", user_2_claims);
+    // audit 2026-12-11 (whale_lair bond fix): was 1_166 / 946. Tokens bonded right before an
+    // epoch carry no age, so they no longer shift ~110 of user 2's fees to user 1. Total unchanged.
     assert_eq!(
         user_1_claims.iter().sum::<Uint128>(),
-        Uint128::new(1_166u128)
+        Uint128::new(1_056u128)
     );
-    assert_eq!(user_2_claims.iter().sum::<Uint128>(), Uint128::new(946u128));
+    assert_eq!(user_2_claims.iter().sum::<Uint128>(), Uint128::new(1_056u128));
 
     assert_ne!(user_2_whale_received, user_1_whale_received);
 
@@ -4475,7 +4478,7 @@ fn collect_and_distribute_fees_with_expiring_epoch_successfully() {
             },
             &[],
             "pool_router",
-            None,
+            Some(creator.sender.to_string()), // router needs an admin to add routes
         )
         .unwrap();
 
@@ -4491,7 +4494,7 @@ fn collect_and_distribute_fees_with_expiring_epoch_successfully() {
             },
             &[],
             "pool_router",
-            None,
+            Some(creator.sender.to_string()), // router needs an admin to add routes
         )
         .unwrap();
 
@@ -5052,7 +5055,7 @@ fn create_epoch_unsuccessfully() {
             },
             &[],
             "pool_router",
-            None,
+            Some(creator.sender.to_string()), // router needs an admin to add routes
         )
         .unwrap();
 
@@ -5068,7 +5071,7 @@ fn create_epoch_unsuccessfully() {
             },
             &[],
             "pool_router",
-            None,
+            Some(creator.sender.to_string()), // router needs an admin to add routes
         )
         .unwrap();
 
@@ -5419,6 +5422,7 @@ fn aggregate_fees_unsuccessfully() {
     )
     .unwrap();
 
+    // audit 2026-12-11: anyone used to be able to force fee swaps
     let err = app
         .execute_contract(
             Addr::unchecked("anyone"),
@@ -5432,7 +5436,46 @@ fn aggregate_fees_unsuccessfully() {
 
     assert_eq!(
         err.downcast::<ContractError>().unwrap(),
+        ContractError::Unauthorized {}
+    );
+
+    let err = app
+        .execute_contract(
+            creator.sender.clone(),
+            fee_collector_address.clone(),
+            &AggregateFees {
+                aggregate_fees_for: FeesFor::Contracts { contracts: vec![] },
+            },
+            &[],
+        )
+        .unwrap_err();
+
+    assert_eq!(
+        err.downcast::<ContractError>().unwrap(),
         ContractError::InvalidContractsFeeAggregation {}
+    );
+
+    // audit 2026-12-11: only the configured factories, not one the caller picks
+    let err = app
+        .execute_contract(
+            creator.sender.clone(),
+            fee_collector_address.clone(),
+            &AggregateFees {
+                aggregate_fees_for: FeesFor::Factory {
+                    factory_addr: fee_distributor_address.to_string(),
+                    factory_type: FactoryType::Pool {
+                        start_after: None,
+                        limit: None,
+                    },
+                },
+            },
+            &[],
+        )
+        .unwrap_err();
+
+    assert_eq!(
+        err.downcast::<ContractError>().unwrap(),
+        ContractError::Unauthorized {}
     );
 }
 
@@ -5563,7 +5606,7 @@ fn decrease_grace_period_fee_distributor() {
             },
             &[],
             "pool_router",
-            None,
+            Some(creator.sender.to_string()), // router needs an admin to add routes
         )
         .unwrap();
 
@@ -5579,7 +5622,7 @@ fn decrease_grace_period_fee_distributor() {
             },
             &[],
             "pool_router",
-            None,
+            Some(creator.sender.to_string()), // router needs an admin to add routes
         )
         .unwrap();
 
@@ -5988,7 +6031,7 @@ fn users_cannot_claim_rewards_from_past_epochs() {
             },
             &[],
             "pool_router",
-            None,
+            Some(creator.sender.to_string()), // router needs an admin to add routes
         )
         .unwrap();
 
@@ -6004,7 +6047,7 @@ fn users_cannot_claim_rewards_from_past_epochs() {
             },
             &[],
             "pool_router",
-            None,
+            Some(creator.sender.to_string()), // router needs an admin to add routes
         )
         .unwrap();
 
@@ -6558,7 +6601,7 @@ fn user_can_claim_even_when_his_weight_increases_for_past_epochs() {
             },
             &[],
             "pool_router",
-            None,
+            Some(creator.sender.to_string()), // router needs an admin to add routes
         )
         .unwrap();
 
@@ -6574,7 +6617,7 @@ fn user_can_claim_even_when_his_weight_increases_for_past_epochs() {
             },
             &[],
             "pool_router",
-            None,
+            Some(creator.sender.to_string()), // router needs an admin to add routes
         )
         .unwrap();
 
@@ -7220,7 +7263,7 @@ fn user_weight_accounts_for_unbondings() {
             },
             &[],
             "pool_router",
-            None,
+            Some(creator.sender.to_string()), // router needs an admin to add routes
         )
         .unwrap();
 
@@ -7236,7 +7279,7 @@ fn user_weight_accounts_for_unbondings() {
             },
             &[],
             "pool_router",
-            None,
+            Some(creator.sender.to_string()), // router needs an admin to add routes
         )
         .unwrap();
 
@@ -8079,7 +8122,7 @@ fn users_can_claim_even_when_global_index_was_taken_after_epoch_was_created() {
             },
             &[],
             "pool_router",
-            None,
+            Some(creator.sender.to_string()), // router needs an admin to add routes
         )
         .unwrap();
 
@@ -8095,7 +8138,7 @@ fn users_can_claim_even_when_global_index_was_taken_after_epoch_was_created() {
             },
             &[],
             "pool_router",
-            None,
+            Some(creator.sender.to_string()), // router needs an admin to add routes
         )
         .unwrap();
 
@@ -8604,7 +8647,7 @@ fn collect_distribute_with_unbonders() {
             },
             &[],
             "pool_router",
-            None,
+            Some(creator.sender.to_string()), // router needs an admin to add routes
         )
         .unwrap();
 
@@ -8620,7 +8663,7 @@ fn collect_distribute_with_unbonders() {
             },
             &[],
             "pool_router",
-            None,
+            Some(creator.sender.to_string()), // router needs an admin to add routes
         )
         .unwrap();
 
@@ -9373,7 +9416,7 @@ fn test_take_rate_dao() {
             },
             &[],
             "pool_router",
-            None,
+            Some(creator.sender.to_string()), // router needs an admin to add routes
         )
         .unwrap();
 
@@ -9389,7 +9432,7 @@ fn test_take_rate_dao() {
             },
             &[],
             "pool_router",
-            None,
+            Some(creator.sender.to_string()), // router needs an admin to add routes
         )
         .unwrap();
 

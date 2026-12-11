@@ -1,8 +1,22 @@
-use cosmwasm_std::{DepsMut, Response, StdError, Uint128};
+use cosmwasm_std::{DepsMut, Response, StdError, StdResult, Storage, Uint128};
 
 use crate::error::ContractError;
 use crate::helpers;
 use crate::state::{GLOBAL_WEIGHT, GLOBAL_WEIGHT_SNAPSHOT};
+
+/// Snapshots the epoch-start global weight if nobody has yet this epoch (audit 2026-12-11).
+/// Must run before any GLOBAL_WEIGHT change, so a position closed before the permissionless
+/// snapshot can't shrink the denominator of an epoch it still earns in.
+pub(crate) fn ensure_global_weight_snapshot(
+    storage: &mut dyn Storage,
+    current_epoch: u64,
+) -> StdResult<()> {
+    if !GLOBAL_WEIGHT_SNAPSHOT.has(storage, current_epoch) {
+        let weight = GLOBAL_WEIGHT.may_load(storage)?.unwrap_or_default();
+        GLOBAL_WEIGHT_SNAPSHOT.save(storage, current_epoch, &weight)?;
+    }
+    Ok(())
+}
 
 /// Takes a global weight snapshot based on the current epoch
 pub fn take_global_weight_snapshot(deps: DepsMut) -> Result<Response, ContractError> {

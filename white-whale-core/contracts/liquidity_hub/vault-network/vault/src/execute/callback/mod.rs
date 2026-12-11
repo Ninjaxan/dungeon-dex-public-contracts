@@ -89,18 +89,24 @@ mod test {
             )
             .unwrap();
 
-        // execute contract with vault as sender of message
-        app.execute_contract(
-            vault_addr.clone(),
-            vault_addr,
-            &white_whale_std::vault_network::vault::ExecuteMsg::Callback(
-                white_whale_std::vault_network::vault::CallbackMsg::AfterTrade {
-                    old_balance: Uint128::new(0),
-                    loan_amount: Uint128::new(1_000),
-                },
-            ),
-            &[],
-        )
-        .unwrap();
+        // execute contract with vault as sender of message: it passes the internal-sender check, and
+        // (since the audit fix) settlement then requires exactly one outstanding loan, which there is not
+        let err = app
+            .execute_contract(
+                vault_addr.clone(),
+                vault_addr,
+                &white_whale_std::vault_network::vault::ExecuteMsg::Callback(
+                    white_whale_std::vault_network::vault::CallbackMsg::AfterTrade {
+                        old_balance: Uint128::new(0),
+                        loan_amount: Uint128::new(1_000),
+                    },
+                ),
+                &[],
+            )
+            .unwrap_err();
+        assert!(err
+            .root_cause()
+            .to_string()
+            .contains("without exactly one outstanding loan"));
     }
 }

@@ -22,7 +22,7 @@ use crate::error::ContractError;
 use crate::error::ContractError::MigrateInvalidVersion;
 use crate::helpers::{assert_admin, get_key_from_swap_route};
 use crate::operations::execute_swap_operation;
-use crate::state::{Config, CONFIG, SWAP_ROUTES};
+use crate::state::{Config, HopOffer, CONFIG, PENDING_HOP, SWAP_ROUTES};
 
 // version info for migration info
 const CONTRACT_NAME: &str = "white_whale-pool_router";
@@ -62,12 +62,23 @@ pub fn execute(
             to,
             max_spread,
         } => {
+            // the first hop may only spend the native coins attached to this message
+            let offer_amount = match operations.first().map(offer_asset_info) {
+                Some(AssetInfo::NativeToken { denom })
+                    if info.funds.len() == 1 && info.funds[0].denom == denom =>
+                {
+                    info.funds[0].amount
+                }
+                Some(_) => return Err(ContractError::InvalidOfferFunds {}),
+                None => Uint128::zero(), // rejected below as empty operations
+            };
             let api = deps.api;
             execute_swap_operations(
                 deps,
                 env,
                 info.sender,
                 operations,
+                offer_amount,
                 minimum_receive,
                 optional_addr_validate(api, to)?,
                 max_spread,
@@ -109,6 +120,14 @@ pub fn execute(
     }
 }
 
+fn offer_asset_info(operation: &SwapOperation) -> AssetInfo {
+    match operation {
+        SwapOperation::TerraSwap {
+            offer_asset_info, ..
+        } => offer_asset_info.clone(),
+    }
+}
+
 fn optional_addr_validate(
     api: &dyn Api,
     addr: Option<String>,
@@ -125,7 +144,7 @@ fn optional_addr_validate(
 pub fn receive_cw20(
     deps: DepsMut,
     env: Env,
-    _info: MessageInfo,
+    info: MessageInfo,
     cw20_msg: Cw20ReceiveMsg,
 ) -> Result<Response, ContractError> {
     let sender = deps.api.addr_validate(&cw20_msg.sender)?;
@@ -136,12 +155,19 @@ pub fn receive_cw20(
             to,
             max_spread,
         } => {
+            // the first hop must offer the cw20 token that called this hook, and only the amount received
+            match operations.first().map(offer_asset_info) {
+                Some(AssetInfo::Token { contract_addr }) if contract_addr == info.sender.as_str() => {}
+                Some(_) => return Err(ContractError::InvalidOfferFunds {}),
+                None => {}
+            }
             let api = deps.api;
             execute_swap_operations(
                 deps,
                 env,
                 sender,
                 operations,
+                cw20_msg.amount,
                 minimum_receive,
                 optional_addr_validate(api, to)?,
                 max_spread,
@@ -155,6 +181,7 @@ pub fn execute_swap_operations(
     env: Env,
     sender: Addr,
     operations: Vec<SwapOperation>,
+    offer_amount: Uint128,
     minimum_receive: Option<Uint128>,
     to: Option<Addr>,
     max_spread: Option<Decimal>,
@@ -166,6 +193,15 @@ pub fn execute_swap_operations(
 
     // Assert the operations are properly set
     assert_operations(&operations)?;
+
+    if offer_amount.is_zero() {
+        return Err(ContractError::InvalidOfferFunds {});
+    }
+    // no nested swap may overwrite the amounts of a swap already in progress
+    if PENDING_HOP.exists(deps.storage) {
+        return Err(ContractError::SwapInProgress {});
+    }
+    PENDING_HOP.save(deps.storage, &HopOffer::Exact(offer_amount))?;
 
     let to = if let Some(to) = to { to } else { sender };
     let target_asset_info = operations

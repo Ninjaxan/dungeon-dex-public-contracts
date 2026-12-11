@@ -196,7 +196,8 @@ pub fn migrate(mut deps: DepsMut, _env: Env, msg: MigrateMsg) -> Result<Response
         migrations::migrate_to_v090(deps.branch())?;
     }
 
-    if storage_version == Version::parse("0.9.0")? {
+    // Audit 2026-12-11: a direct pre-0.9.0 upgrade also needs the 0.9.1 repair (was `==`).
+    if storage_version <= Version::parse("0.9.0")? {
         let fees_refund_messages = migrations::migrate_to_v091(deps.branch())?;
         return Ok(Response::default()
             .add_messages(fees_refund_messages)

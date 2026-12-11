@@ -53,7 +53,7 @@ fn proper_initialization_cw20_lp() {
             },
         ],
         token_code_id: 10u64,
-        asset_decimals: [6u8, 8u8, 10u8],
+        asset_decimals: [6u8, 6u8, 6u8],
         pool_fees: PoolFee {
             protocol_fee: Fee {
                 share: Decimal::percent(1u64),
@@ -165,7 +165,7 @@ fn proper_initialization_tokenfactory_lp() {
             },
         ],
         token_code_id: 10u64,
-        asset_decimals: [6u8, 8u8, 10u8],
+        asset_decimals: [6u8, 6u8, 6u8],
         pool_fees: PoolFee {
             protocol_fee: Fee {
                 share: Decimal::percent(1u64),
@@ -227,7 +227,7 @@ fn test_initialization_invalid_fees() {
             },
         ],
         token_code_id: 10u64,
-        asset_decimals: [6u8, 8u8, 10u8],
+        asset_decimals: [6u8, 6u8, 6u8],
         pool_fees: PoolFee {
             protocol_fee: Fee {
                 share: Decimal::from_ratio(Uint128::from(2u8), Uint128::from(1u8)),
@@ -284,7 +284,7 @@ fn test_initialization_invalid_amp() {
             },
         ],
         token_code_id: 10u64,
-        asset_decimals: [6u8, 8u8, 10u8],
+        asset_decimals: [6u8, 6u8, 6u8],
         pool_fees: PoolFee {
             protocol_fee: Fee {
                 share: Decimal::percent(1u64),
@@ -340,7 +340,7 @@ fn can_migrate_contract() {
             },
         ],
         token_code_id: 10u64,
-        asset_decimals: [6u8, 8u8, 10u8],
+        asset_decimals: [6u8, 6u8, 6u8],
         pool_fees: PoolFee {
             protocol_fee: Fee {
                 share: Decimal::percent(1u64),
@@ -515,7 +515,7 @@ fn test_update_config_unsuccessful() {
             },
         ],
         token_code_id: 10u64,
-        asset_decimals: [6u8, 8u8, 10u8],
+        asset_decimals: [6u8, 6u8, 6u8],
         pool_fees: PoolFee {
             protocol_fee: Fee {
                 share: Decimal::percent(1u64),
@@ -608,7 +608,7 @@ fn test_update_config_successful() {
             },
         ],
         token_code_id: 10u64,
-        asset_decimals: [6u8, 8u8, 10u8],
+        asset_decimals: [6u8, 6u8, 6u8],
         pool_fees: PoolFee {
             protocol_fee: Fee {
                 share: Decimal::zero(),

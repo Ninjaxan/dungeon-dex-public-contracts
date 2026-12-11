@@ -153,6 +153,9 @@ pub enum ContractError {
 
     #[error("The flow has already ended, can't be expanded")]
     FlowAlreadyEnded {},
+
+    #[error("A flow can't be expanded past {limit} epochs from its start, open a new flow instead")]
+    FlowExpansionLimitExceeded { limit: u64 },
 }
 
 impl From<semver::Error> for ContractError {

@@ -99,6 +99,17 @@ pub enum ExecuteMsg {
         id: u64,
     },
 
+    /// Fulfiller/admin: commit the exact Bitcoin payout for withdrawal `id`
+    /// BEFORE broadcasting it. The contract parses `raw_tx_hex` (witness
+    /// optional), validates its outputs against the withdrawal, and records
+    /// the txid. Only a Pending withdrawal past its challenge window can be
+    /// committed, once. `MarkWithdrawalFulfilled` then accepts only this txid,
+    /// `MintFromDeposit` refuses it, and bridge-bond does not treat it as fraud.
+    CommitWithdrawalPayout {
+        id: u64,
+        raw_tx_hex: String,
+    },
+
     // ── Catch-window: challenge / freeze a withdrawal ──
     /// Guardian/admin: freeze a Pending withdrawal during its challenge window
     /// because it looks fraudulent/erroneous. A Frozen withdrawal can't be
@@ -329,6 +340,10 @@ pub struct IsFulfilledTxidResponse {
     pub fulfilled: bool,
     /// The withdrawal id this txid fulfilled, if any.
     pub withdrawal_id: Option<u64>,
+    /// The withdrawal id this txid was committed to as its authorized payout
+    /// (pre-broadcast), if any.
+    #[serde(default)]
+    pub committed_withdrawal_id: Option<u64>,
 }
 
 #[cw_serde]

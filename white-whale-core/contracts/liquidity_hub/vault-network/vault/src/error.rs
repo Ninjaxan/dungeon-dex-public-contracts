@@ -58,6 +58,9 @@ pub enum VaultError {
     #[error("Cannot deposit while flash-loaning")]
     DepositDuringLoan {},
 
+    #[error("Cannot take a flash-loan while another one is outstanding")]
+    NestedFlashLoan {},
+
     #[error("Burn fee is not allowed when using factory tokens")]
     TokenFactoryAssetBurnDisabled {},
 

@@ -45,6 +45,12 @@ pub enum ContractError {
 
     #[error("Unauthorized")]
     Unauthorized {},
+
+    #[error("The first swap operation must offer exactly the funds sent with the message")]
+    InvalidOfferFunds {},
+
+    #[error("A swap is already in progress")]
+    SwapInProgress {},
 }
 
 impl From<semver::Error> for ContractError {

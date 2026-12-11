@@ -91,6 +91,7 @@ fn expand_reset_then_close_cannot_pay_twice() {
                 r.unwrap();
             },
         )
+        // audit 2026-12-11: an expansion past the 180-epoch limit is now rejected outright
         .expand_flow(
             bob.clone(),
             incentive.clone(),
@@ -99,7 +100,7 @@ fn expand_reset_then_close_cannot_pay_twice() {
             usdc(1_000_000),
             vec![coin(1_000_000u128, "usdc")],
             |r| {
-                r.unwrap();
+                assert!(r.is_err());
             },
         )
         .close_incentive_flow(

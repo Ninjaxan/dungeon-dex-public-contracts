@@ -68,6 +68,9 @@ pub const TOTAL_BOND: Item<Uint128> = Item::new("total_bond");
 /// In-flight unbondings per member (NOT counted toward the cap, but still
 /// slashable until withdrawn).
 pub const UNBONDING: Map<&Addr, Vec<UnbondEntry>> = Map::new("unbonding");
+/// Sum of every UNBONDING entry (still slashable). Counted in the slashed total
+/// + bounty base, never in the cap. Recomputed from UNBONDING in `migrate`.
+pub const TOTAL_UNBONDING: Item<Uint128> = Item::new("total_unbonding");
 /// Set true once a fraud proof slashes the federation — freezes everything.
 pub const SLASHED: Item<bool> = Item::new("slashed");
 /// Details of the slash (set alongside SLASHED). Audit trail + victim-claim basis.

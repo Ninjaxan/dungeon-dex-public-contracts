@@ -60,7 +60,8 @@ pub enum ExecuteMsg {
         /// If unspecified, the incentive contract id will not change.
         incentive_code_id: Option<u64>,
 
-        /// The new maximum start time buffer for a new flow (in seconds).
+        /// The new maximum start buffer for a new flow, in EPOCHS (stored as `max_flow_epoch_buffer`).
+        /// The field name is kept for wire compatibility; it is not seconds.
         ///
         /// If unspecified, the flow start buffer will not change.
         max_flow_start_time_buffer: Option<u64>,

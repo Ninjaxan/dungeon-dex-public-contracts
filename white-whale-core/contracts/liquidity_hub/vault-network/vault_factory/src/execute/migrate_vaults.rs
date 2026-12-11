@@ -9,6 +9,7 @@ pub fn migrate_vaults(
     deps: DepsMut,
     vault_addr: Option<String>,
     vault_code_id: u64,
+    start_after: Option<Vec<u8>>,
 ) -> StdResult<Response> {
     // migrate only the provided vault address, otherwise migrate all vaults
     let mut res = Response::new().add_attributes(vec![
@@ -23,7 +24,7 @@ pub fn migrate_vaults(
                 vault_code_id,
             )?))
     } else {
-        let vaults = read_vaults(deps.storage, deps.api, None, Some(30u32))?;
+        let vaults = read_vaults(deps.storage, deps.api, start_after, Some(30u32))?;
         for vault in vaults {
             res = res
                 .add_attribute("vault", &vault.clone().vault)
@@ -70,6 +71,7 @@ mod tests {
             white_whale_std::vault_network::vault_factory::ExecuteMsg::MigrateVaults {
                 vault_addr: None,
                 vault_code_id: 7,
+                start_after: None,
             },
         );
 
@@ -90,6 +92,7 @@ mod tests {
             white_whale_std::vault_network::vault_factory::ExecuteMsg::MigrateVaults {
                 vault_addr: Some("outdated_vault".to_string()),
                 vault_code_id: 7,
+                start_after: None,
             },
         )
         .unwrap();
@@ -110,5 +113,42 @@ mod tests {
         ];
 
         assert_eq!(res.attributes, expected_attributes);
+    }
+
+    // Audit fix: past the first 30 vaults, a start_after cursor reaches the rest.
+    #[test]
+    fn can_migrate_every_vault_page_by_page() {
+        use cosmwasm_std::Addr;
+        use white_whale_std::pool_network::asset::AssetInfo;
+
+        let (mut deps, env) = mock_instantiate(5, 6);
+        for i in 0..35u8 {
+            crate::state::VAULTS
+                .save(
+                    &mut deps.storage,
+                    &[i],
+                    &(
+                        Addr::unchecked(format!("vault{i:02}")),
+                        AssetInfo::NativeToken {
+                            denom: format!("denom{i:02}"),
+                        },
+                    ),
+                )
+                .unwrap();
+        }
+        for (start_after, expected) in [(None, 30), (Some(vec![29u8]), 5)] {
+            let res = execute(
+                deps.as_mut(),
+                env.clone(),
+                mock_info(mock_creator().sender.as_str(), &[]),
+                white_whale_std::vault_network::vault_factory::ExecuteMsg::MigrateVaults {
+                    vault_addr: None,
+                    vault_code_id: 7,
+                    start_after,
+                },
+            )
+            .unwrap();
+            assert_eq!(res.messages.len(), expected);
+        }
     }
 }

@@ -1,5 +1,5 @@
 use cosmwasm_std::{entry_point, to_json_binary, StdError};
-use cosmwasm_std::{Binary, Deps, DepsMut, Env, MessageInfo, Response, StdResult};
+use cosmwasm_std::{Binary, Deps, DepsMut, Env, MessageInfo, Reply, Response, StdResult};
 use cw2::{get_contract_version, set_contract_version};
 use semver::Version;
 
@@ -77,6 +77,16 @@ pub fn execute(
 }
 
 #[entry_point]
+pub fn reply(_deps: DepsMut, _env: Env, msg: Reply) -> Result<Response, ContractError> {
+    match msg.id {
+        commands::HOOK_REPLY_ID => commands::hook_reply(msg),
+        id => Err(ContractError::Std(StdError::generic_err(format!(
+            "unknown reply id {id}"
+        )))),
+    }
+}
+
+#[entry_point]
 pub fn query(deps: Deps, _env: Env, msg: QueryMsg) -> StdResult<Binary> {
     match msg {
         QueryMsg::Config {} => Ok(to_json_binary(&queries::query_config(deps)?)?),
@@ -101,4 +111,83 @@ pub fn migrate(deps: DepsMut, _env: Env, _msg: MigrateMsg) -> Result<Response, C
     set_contract_version(deps.storage, CONTRACT_NAME, CONTRACT_VERSION)?;
 
     Ok(Response::default())
+}
+
+#[cfg(test)]
+mod tests {
+    use cosmwasm_std::{Addr, Empty, Timestamp, Uint64};
+    use cw_multi_test::{App, ContractWrapper, Executor};
+    use white_whale_std::epoch_manager::epoch_manager::{EpochConfig, EpochResponse, EpochV2};
+
+    use super::*;
+
+    fn failing_hook(
+        _deps: DepsMut,
+        _env: Env,
+        _info: MessageInfo,
+        _msg: Empty,
+    ) -> StdResult<Response> {
+        Err(StdError::generic_err("hook always fails"))
+    }
+
+    #[test]
+    // Audit 2026-12-11 (F-cd34fb3f3b): a failing hook must not block epoch creation.
+    fn failing_hook_does_not_block_epochs() {
+        let mut app = App::default();
+        let admin = Addr::unchecked("admin");
+        let manager_code = app.store_code(Box::new(
+            ContractWrapper::new(execute, instantiate, query).with_reply(reply),
+        ));
+        let hook_code = app.store_code(Box::new(ContractWrapper::new(
+            failing_hook,
+            |_: DepsMut, _: Env, _: MessageInfo, _: Empty| -> StdResult<Response> {
+                Ok(Response::default())
+            },
+            |_: Deps, _: Env, _: Empty| -> StdResult<Binary> { to_json_binary(&()) },
+        )));
+
+        let start = app.block_info().time.plus_seconds(10);
+        let day = 86_400_000_000_000u64;
+        let manager = app
+            .instantiate_contract(
+                manager_code,
+                admin.clone(),
+                &InstantiateMsg {
+                    start_epoch: EpochV2 {
+                        id: 0,
+                        start_time: start,
+                    },
+                    epoch_config: EpochConfig {
+                        duration: Uint64::new(day),
+                        genesis_epoch: Uint64::new(start.nanos()),
+                    },
+                },
+                &[],
+                "epoch-manager",
+                None,
+            )
+            .unwrap();
+        let hook = app
+            .instantiate_contract(hook_code, admin.clone(), &Empty {}, &[], "hook", None)
+            .unwrap();
+        app.execute_contract(
+            admin.clone(),
+            manager.clone(),
+            &ExecuteMsg::AddHook {
+                contract_addr: hook.to_string(),
+            },
+            &[],
+        )
+        .unwrap();
+
+        app.update_block(|b| b.time = Timestamp::from_nanos(start.nanos() + day));
+        app.execute_contract(admin, manager.clone(), &ExecuteMsg::CreateEpoch {}, &[])
+            .unwrap();
+
+        let epoch: EpochResponse = app
+            .wrap()
+            .query_wasm_smart(manager, &QueryMsg::CurrentEpoch {})
+            .unwrap();
+        assert_eq!(epoch.epoch.id, 1);
+    }
 }

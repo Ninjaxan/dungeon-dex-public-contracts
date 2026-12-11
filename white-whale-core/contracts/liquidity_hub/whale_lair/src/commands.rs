@@ -41,24 +41,23 @@ pub(crate) fn bond(
             ..Bond::default()
         });
 
-    // update local values
-    bond.asset.amount = bond.asset.amount.checked_add(asset.amount)?;
-    // let new_bond_weight = get_weight(timestamp, bond.weight, asset.amount, config.growth_rate, bond.timestamp)?;
-    bond.weight = bond.weight.checked_add(asset.amount)?;
+    // Audit 2026-12-11: accrue the time weight on the PRE-deposit amounts first, then add the
+    // new principal. It used to add first, so new tokens got retroactive weight back to the last
+    // checkpoint, more so locally than globally, inflating the bonder's fee share.
     bond = update_local_weight(&mut deps, info.sender.clone(), timestamp, bond)?;
+    bond.asset.amount = bond.asset.amount.checked_add(asset.amount)?;
+    bond.weight = bond.weight.checked_add(asset.amount)?;
 
     BOND.save(deps.storage, (&info.sender, &denom), &bond)?;
 
-    // update global values
-    let mut global_index = GLOBAL.may_load(deps.storage)?.unwrap_or_default();
-    // global_index = update_global_weight(&mut deps, timestamp, global_index)?;
+    // update global values, same order
+    let global_index = GLOBAL.may_load(deps.storage)?.unwrap_or_default();
+    let mut global_index = update_global_weight(&mut deps, timestamp, global_index)?;
 
-    // include time term in the weight
     global_index.weight = global_index.weight.checked_add(asset.amount)?;
     global_index.bonded_amount = global_index.bonded_amount.checked_add(asset.amount)?;
     global_index.bonded_assets =
         asset::aggregate_assets(global_index.bonded_assets, vec![asset.clone()])?;
-    global_index = update_global_weight(&mut deps, timestamp, global_index)?;
 
     GLOBAL.save(deps.storage, &global_index)?;
 
