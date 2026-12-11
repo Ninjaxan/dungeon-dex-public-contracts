@@ -436,3 +436,42 @@ fn closed_position_does_not_regain_weight_after_claim() {
             assert_eq!(r.unwrap().rewards, vec![], "closed position earned from flow B");
         });
 }
+
+#[test]
+// Found 12-11 on live state: a first claim started its 100-epoch window at the oldest flow's start,
+// so an address that staked 100+ epochs later got nothing from its first claim.
+fn first_claim_starts_at_the_first_staked_epoch() {
+    let (mut suite, incentive) = setup();
+    let alice = suite.creator();
+    let bob = suite.senders[1].clone();
+    let carol = suite.senders[2].clone();
+    open_position(&mut suite, &incentive, &bob, 1_000);
+    suite.create_epochs_on_fee_distributor(1, vec![incentive.clone()]);
+    let now = current_epoch(&mut suite);
+
+    suite
+        .open_incentive_flow(
+            alice.clone(),
+            incentive.clone(),
+            None,
+            Some(now + 200),
+            None,
+            usdc(20_000),
+            Some("long".to_string()),
+            &vec![coin(20_000u128, "usdc"), coin(1_000u128, "uwhale")],
+            |r| {
+                r.unwrap();
+            },
+        )
+        .create_epochs_on_fee_distributor(150, vec![incentive.clone()]);
+    open_position(&mut suite, &incentive, &carol, 1_000);
+    suite.create_epochs_on_fee_distributor(10, vec![incentive.clone()]);
+
+    let before = flow_claimed(&mut suite, &incentive, "long");
+    suite.claim(incentive.clone(), carol.clone(), |r| {
+        r.unwrap();
+    });
+    let paid = flow_claimed(&mut suite, &incentive, "long") - before;
+    // about 10 epochs at half the weight of a 100/epoch flow
+    assert!(paid >= Uint128::new(400), "carol's first claim must pay her epochs, got {paid}");
+}

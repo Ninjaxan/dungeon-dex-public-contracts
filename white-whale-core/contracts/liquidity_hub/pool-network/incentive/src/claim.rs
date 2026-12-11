@@ -76,10 +76,21 @@ pub fn walk_rewards(
         .map(|f| f.start_epoch)
         .min()
         .unwrap_or(current_epoch);
-    let start = match last_claimed_epoch {
+    // The address has no weight before its first recorded weight, so never start a window earlier
+    // (otherwise a first claim can spend its whole window on epochs before the address staked).
+    let first_weight_epoch = ADDRESS_WEIGHT_HISTORY
+        .prefix(address)
+        .keys(deps.storage, None, None, Order::Ascending)
+        .next()
+        .transpose()?
+        .unwrap_or(current_epoch);
+    // Emission records are chained epoch to epoch, so they are walked from here...
+    let walk_from = match last_claimed_epoch {
         Some(last) => (last + 1).max(earliest_flow_start),
         None => earliest_flow_start,
     };
+    // ...but the 100-epoch window and the payout start where the address has weight.
+    let start = walk_from.max(first_weight_epoch);
 
     let claim_until = if start > current_epoch {
         current_epoch
@@ -94,7 +105,7 @@ pub fn walk_rewards(
         let (expanded_asset_amount, expanded_end_epoch) = flow_totals(flow);
 
         // end epoch is exclusive
-        let first = start.max(flow.start_epoch);
+        let first = walk_from.max(flow.start_epoch);
         let last = claim_until.min(expanded_end_epoch.saturating_sub(1));
         if first > last {
             continue;
@@ -119,6 +130,9 @@ pub fn walk_rewards(
                 .entry(epoch_id)
                 .or_insert(emission_per_epoch.checked_add(emitted_tokens)?);
 
+            if epoch_id < start {
+                continue; // before the address staked: bookkeeping only
+            }
             let user_weight = weight_at(deps, address, epoch_id)?;
             if user_weight.is_zero() {
                 continue;
