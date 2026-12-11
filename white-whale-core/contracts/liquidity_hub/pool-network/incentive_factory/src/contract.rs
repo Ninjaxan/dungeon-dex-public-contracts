@@ -167,7 +167,7 @@ pub fn query(deps: Deps, _env: Env, msg: QueryMsg) -> StdResult<Binary> {
 
 #[cfg(not(tarpaulin_include))]
 #[cfg_attr(not(feature = "library"), entry_point)]
-pub fn migrate(deps: DepsMut, _env: Env, _msg: MigrateMsg) -> Result<Response, ContractError> {
+pub fn migrate(deps: DepsMut, _env: Env, msg: MigrateMsg) -> Result<Response, ContractError> {
     let version: Version = CONTRACT_VERSION.parse()?;
     let storage_version: Version = get_contract_version(deps.storage)?.version.parse()?;
 
@@ -179,10 +179,19 @@ pub fn migrate(deps: DepsMut, _env: Env, _msg: MigrateMsg) -> Result<Response, C
     }
 
     // Audit 2026-12-11: migrate used to overwrite the owner with a hard-coded wallet (now
-    // compromised). The owner is left as is; transfer it with UpdateConfig if ever needed.
+    // compromised). The owner is kept unless the admin names a new one here.
+    let mut attrs = vec![("action", "migrate".to_string())];
+    if let Some(owner) = msg.owner {
+        let owner = deps.api.addr_validate(&owner)?;
+        CONFIG.update(deps.storage, |mut c| -> StdResult<_> {
+            c.owner = owner.clone();
+            Ok(c)
+        })?;
+        attrs.push(("owner", owner.to_string()));
+    }
 
     set_contract_version(deps.storage, CONTRACT_NAME, CONTRACT_VERSION)?;
-    Ok(Response::default().add_attributes(vec![("action", "migrate".to_string())]))
+    Ok(Response::default().add_attributes(attrs))
 }
 
 #[cfg(test)]
@@ -220,11 +229,24 @@ mod tests {
         .unwrap();
         set_contract_version(deps.as_mut().storage, CONTRACT_NAME, "0.0.1").unwrap();
 
-        migrate(deps.as_mut(), mock_env(), MigrateMsg {}).unwrap();
+        migrate(deps.as_mut(), mock_env(), MigrateMsg { owner: None }).unwrap();
 
         assert_eq!(
             CONFIG.load(deps.as_ref().storage).unwrap().owner,
             Addr::unchecked("realowner")
+        );
+
+        // the admin can hand the owner role to a new address on migrate
+        set_contract_version(deps.as_mut().storage, CONTRACT_NAME, "0.0.1").unwrap();
+        migrate(
+            deps.as_mut(),
+            mock_env(),
+            MigrateMsg { owner: Some("coldkey".to_string()) },
+        )
+        .unwrap();
+        assert_eq!(
+            CONFIG.load(deps.as_ref().storage).unwrap().owner,
+            Addr::unchecked("coldkey")
         );
     }
 }

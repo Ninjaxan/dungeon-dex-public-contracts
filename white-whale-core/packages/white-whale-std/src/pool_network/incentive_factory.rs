@@ -107,7 +107,11 @@ pub enum QueryMsg {
 }
 
 #[cw_serde]
-pub struct MigrateMsg {}
+pub struct MigrateMsg {
+    /// Optional new owner. Only the contract admin can migrate, so this lets the admin
+    /// recover a factory whose owner key was lost or compromised. Omitted = owner kept.
+    pub owner: Option<String>,
+}
 
 /// Stores the configuration of the incentive factory.
 #[cw_serde]
