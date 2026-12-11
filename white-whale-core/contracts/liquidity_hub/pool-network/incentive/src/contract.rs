@@ -180,14 +180,21 @@ pub fn migrate(mut deps: DepsMut, _env: Env, _msg: MigrateMsg) -> Result<Respons
     // set to a wallet (not the incentive_factory contract). That broke OpenFlow
     // because the contract tries to query the factory for create_flow_fee config.
     // Reseat to the real incentive_factory on dungeon-1.
+    // 12-11: only when the stored factory is a wallet. On Cosmos Hub the factory is already the
+    // real contract and the dungeon-1 address below does not validate, which blocked every upgrade.
     if storage_version < Version::parse("1.0.10")? {
         use crate::state::CONFIG;
-        let real_factory = deps.api.addr_validate(
-            "dungeon14l6gk0aj9859zkalletngjsv6a8p78cs5qpzywj0xe45v67whdkqnfkf7l"
-        )?;
         let mut cfg = CONFIG.load(deps.storage)?;
-        cfg.factory_address = real_factory;
-        CONFIG.save(deps.storage, &cfg)?;
+        if deps
+            .querier
+            .query_wasm_contract_info(cfg.factory_address.to_string())
+            .is_err()
+        {
+            cfg.factory_address = deps.api.addr_validate(
+                "dungeon14l6gk0aj9859zkalletngjsv6a8p78cs5qpzywj0xe45v67whdkqnfkf7l",
+            )?;
+            CONFIG.save(deps.storage, &cfg)?;
+        }
     }
 
     set_contract_version(deps.storage, CONTRACT_NAME, CONTRACT_VERSION)?;
