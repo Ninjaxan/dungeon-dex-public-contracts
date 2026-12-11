@@ -11,7 +11,7 @@ report and keep you informed while it is fixed.
 
 ## Scope
 
-- The contracts in this repository, as deployed on dungeon-1.
+- The contracts in this repository, as deployed on dungeon-1 and Cosmos Hub.
 - The Hyperlane warp patch in `hyperlane-warp/`. Problems in upstream
   cw-hyperlane itself should also go to its maintainers.
 - The Dungeon DEX website is published separately; report site issues to the

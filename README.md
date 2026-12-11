@@ -13,6 +13,45 @@ upstream.
 | `dungeon/` | Contracts written for Dungeon: router and Bitcoin bridge. Its own Cargo workspace. |
 | `hyperlane-warp/` | A patch for the native warp route contract of cw-hyperlane, and the upstream commit it applies to. |
 
+## Deployed 2026-12-11: security audit fixes
+
+The fixes for the 12-11 external audit are live on dungeon-1 and on Cosmos Hub
+(cosmoshub-4). Every hash below is the `data_hash` the chain reports for that
+code id; each one was built with `cosmwasm/optimizer` from the commit named, and
+anyone can rebuild and compare. Every contract that ran the old code was upgraded,
+and the upgrade admin of all of them is the project's cold key.
+
+dungeon-1, built from `9112d09` (optimizer 0.17.0):
+
+| Code id | Contract | Version | sha256 |
+|---|---|---|---|
+| 241 | Incentive (31 contracts) | 1.0.15 | `78f80868…a072a399` |
+| 240 | Pool pair (25 pools) | 1.3.9 | `66ed39b1…b7e52ce8` |
+| 238 | Fee collector | 1.4.2 | `a45b0d41…907bfd36` |
+| 237 | Swap router | 1.1.3 | `5aaac85d…b667c71d` |
+| 236 | Fee distributor | 0.9.7 | `7bba9bc0…01d8cb81` |
+| 235 | Bonding (whale lair) | 0.9.5 | `1be5c6dd…06d5d45e` |
+| 234 | Incentive factory | 1.0.6 | `b5b02b97…7f1ab33a` |
+| 233 | Frontend helper | 1.0.2 | `c6c5cda3…e9611023` |
+
+Cosmos Hub, built from `65e0278` (optimizer 0.17.0) unless noted:
+
+| Code id | Contract | Version | sha256 |
+|---|---|---|---|
+| 890 | Incentive (16 contracts) | 1.0.16 | `f622ecff…79270dec` |
+| 889 | Incentive factory | 1.0.7 | `7d0c6a7c…ad8b9bb8` (from `42d3d27`) |
+| 892 | Swap router | 1.1.3 | `5aaac85d…b667c71d` |
+| 893 | Fee collector | 1.4.3 | `421a7977…085fd28c` |
+| 894 | Fee distributor | 0.9.7 | `7bba9bc0…01d8cb81` |
+| 895 | Bonding (whale lair) | 0.9.5 | `1be5c6dd…06d5d45e` |
+| 896 | Frontend helper | 1.0.2 | `c6c5cda3…e9611023` |
+| 891 | Pool pair (16 pools) | 1.3.11 | `1d3799e8…7e690bd4`, source not in this repository |
+| 897 | Order book (2 contracts) | 0.2.2 | `f69e30c6…9c2ee485`, source not in this repository |
+| 898 | Hourglass token sale (2 contracts) | 2.0.1 | `84217df6…fa466f94` (optimizer 0.16.0), source not in this repository |
+
+The Hub pools, order book and Hourglass upgrades also moved each contract's
+stored admin and fee recipient to the cold key.
+
 ## Contracts
 
 Code ids come from the project's deployment records. "Source matches chain" means
