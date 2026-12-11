@@ -63,7 +63,11 @@ pub enum QueryMsg {
 }
 
 #[cw_serde]
-pub struct MigrateMsg {}
+pub struct MigrateMsg {
+    /// Optional new owner, set by the contract admin on upgrade (e.g. to recover from a lost or
+    /// compromised owner key). Omitted = owner kept.
+    pub owner: Option<String>,
+}
 
 #[cw_serde]
 pub enum FactoryType {

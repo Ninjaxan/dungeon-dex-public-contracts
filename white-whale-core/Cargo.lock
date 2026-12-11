@@ -582,7 +582,7 @@ dependencies = [
 
 [[package]]
 name = "fee_collector"
-version = "1.4.2"
+version = "1.4.3"
 dependencies = [
  "cosmwasm-schema",
  "cosmwasm-std",

@@ -128,7 +128,7 @@ fn test_migration() {
         })
     );
 
-    let res = migrate(deps.as_mut(), mock_env(), MigrateMsg {});
+    let res = migrate(deps.as_mut(), mock_env(), MigrateMsg { owner: None });
 
     // should not be able to migrate as the version is lower
     match res {
@@ -143,7 +143,7 @@ fn test_migration() {
     )
     .unwrap();
 
-    let res = migrate(deps.as_mut(), mock_env(), MigrateMsg {});
+    let res = migrate(deps.as_mut(), mock_env(), MigrateMsg { owner: None });
     // should not be able to migrate as the contract name is different Should be a StdError Contract name mismatch
     match res {
         Err(ContractError::Std { .. }) => {
@@ -155,4 +155,12 @@ fn test_migration() {
         }
         _ => panic!("should return ContractError::Std"),
     }
+
+    // the admin can name a new owner on upgrade (12-11)
+    set_contract_version(&mut deps.storage, "white_whale-fee_collector".to_string(), "1.3.0").unwrap();
+    migrate(deps.as_mut(), mock_env(), MigrateMsg { owner: Some("coldkey".to_string()) }).unwrap();
+    assert_eq!(
+        crate::state::CONFIG.load(&deps.storage).unwrap().owner,
+        cosmwasm_std::Addr::unchecked("coldkey")
+    );
 }

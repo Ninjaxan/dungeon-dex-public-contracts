@@ -226,7 +226,7 @@ pub fn query(deps: Deps, _env: Env, msg: QueryMsg) -> StdResult<Binary> {
 
 #[cfg(not(tarpaulin_include))]
 #[entry_point]
-pub fn migrate(mut deps: DepsMut, _env: Env, _msg: MigrateMsg) -> Result<Response, ContractError> {
+pub fn migrate(mut deps: DepsMut, _env: Env, msg: MigrateMsg) -> Result<Response, ContractError> {
     use white_whale_std::migrate_guards::check_contract_name;
 
     let version: Version = CONTRACT_VERSION.parse()?;
@@ -246,7 +246,15 @@ pub fn migrate(mut deps: DepsMut, _env: Env, _msg: MigrateMsg) -> Result<Respons
     }
 
     // Audit 2026-12-11: migrate used to set the owner to a hard-coded wallet (now
-    // compromised) and send it every balance. Owner and balances are left as they are.
+    // compromised) and send it every balance. Balances are left as they are; the owner only
+    // changes when the admin names a new one here.
+    if let Some(owner) = msg.owner {
+        let owner = deps.api.addr_validate(&owner)?;
+        CONFIG.update(deps.storage, |mut c| -> StdResult<_> {
+            c.owner = owner;
+            Ok(c)
+        })?;
+    }
 
     set_contract_version(deps.storage, CONTRACT_NAME, CONTRACT_VERSION)?;
     Ok(Response::default().add_attribute("action", "migrate"))
