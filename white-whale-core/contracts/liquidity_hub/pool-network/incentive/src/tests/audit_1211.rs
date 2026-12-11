@@ -319,3 +319,120 @@ fn rewards_share_with_zero_global_weight() {
         assert_eq!(share.share, Decimal256::zero());
     });
 }
+
+fn flow_claimed(suite: &mut TestingSuite, incentive: &Addr, label: &str) -> Uint128 {
+    let claimed = RefCell::new(Uint128::zero());
+    suite.query_flow(
+        incentive.clone(),
+        FlowIdentifier::Label(label.to_string()),
+        |r| *claimed.borrow_mut() = r.unwrap().unwrap().flow.unwrap().claimed_amount,
+    );
+    claimed.into_inner()
+}
+
+#[test]
+// Claim walked at most 100 epochs and then marked everything up to now as claimed, so a staker
+// who waited longer than 100 epochs lost the rest. Now the next claim carries on.
+fn claim_after_more_than_cap_epochs_pays_everything() {
+    let (mut suite, incentive) = setup();
+    let alice = suite.creator();
+    let carol = suite.senders[2].clone();
+    open_position(&mut suite, &incentive, &carol, 1_000);
+    suite.create_epochs_on_fee_distributor(1, vec![incentive.clone()]);
+    let now = current_epoch(&mut suite);
+
+    suite
+        .open_incentive_flow(
+            alice.clone(),
+            incentive.clone(),
+            None,
+            Some(now + 150),
+            None,
+            usdc(15_000),
+            Some("long".to_string()),
+            &vec![coin(15_000u128, "usdc"), coin(1_000u128, "uwhale")],
+            |r| {
+                r.unwrap();
+            },
+        )
+        .create_epochs_on_fee_distributor(160, vec![incentive.clone()])
+        .claim(incentive.clone(), carol.clone(), |r| {
+            r.unwrap();
+        });
+    let after_first = flow_claimed(&mut suite, &incentive, "long");
+    assert!(after_first < Uint128::new(15_000), "one claim walks at most 100 epochs");
+
+    // carol is the only staker, so after a second claim she has the whole flow (bar rounding)
+    suite.claim(incentive.clone(), carol.clone(), |r| {
+        r.unwrap();
+    });
+    let total = flow_claimed(&mut suite, &incentive, "long");
+    assert!(total > after_first);
+    assert!(
+        total >= Uint128::new(14_900),
+        "second claim must pay the epochs past the cap, got {total}"
+    );
+}
+
+#[test]
+// Claim used to rewrite the weight history with the weight it last read while walking a flow.
+// If the flow had ended before the user closed their position, the old weight came back and a
+// closed position kept earning from later flows.
+fn closed_position_does_not_regain_weight_after_claim() {
+    let (mut suite, incentive) = setup();
+    let alice = suite.creator();
+    let bob = suite.senders[1].clone();
+    let carol = suite.senders[2].clone();
+    open_position(&mut suite, &incentive, &bob, 1_000);
+    open_position(&mut suite, &incentive, &carol, 1_000);
+    suite.create_epochs_on_fee_distributor(1, vec![incentive.clone()]);
+    let now = current_epoch(&mut suite);
+
+    // flow A ends; bob never claims, so it stays open
+    suite
+        .open_incentive_flow(
+            alice.clone(),
+            incentive.clone(),
+            None,
+            Some(now + 5),
+            None,
+            usdc(5_000),
+            Some("a".to_string()),
+            &vec![coin(5_000u128, "usdc"), coin(1_000u128, "uwhale")],
+            |r| {
+                r.unwrap();
+            },
+        )
+        .create_epochs_on_fee_distributor(8, vec![incentive.clone()])
+        .claim(incentive.clone(), carol.clone(), |r| {
+            r.unwrap();
+        })
+        // close in a later epoch than the claim, so the claim's weight entry stays behind it
+        .create_epochs_on_fee_distributor(1, vec![incentive.clone()])
+        .close_incentive_position(carol.clone(), incentive.clone(), 86400u64, |r| {
+            r.unwrap();
+        })
+        .create_epochs_on_fee_distributor(1, vec![incentive.clone()])
+        .claim(incentive.clone(), carol.clone(), |_| {});
+
+    // flow B starts after carol closed: she must earn nothing from it
+    let later = current_epoch(&mut suite);
+    suite
+        .open_incentive_flow(
+            alice.clone(),
+            incentive.clone(),
+            None,
+            Some(later + 5),
+            None,
+            usdc(5_000),
+            Some("b".to_string()),
+            &vec![coin(5_000u128, "usdc"), coin(1_000u128, "uwhale")],
+            |r| {
+                r.unwrap();
+            },
+        )
+        .create_epochs_on_fee_distributor(3, vec![incentive.clone()])
+        .query_rewards(incentive.clone(), carol.clone(), |r| {
+            assert_eq!(r.unwrap().rewards, vec![], "closed position earned from flow B");
+        });
+}

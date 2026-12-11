@@ -1,4 +1,4 @@
-use cosmwasm_std::{Addr, Deps, DepsMut, Order, StdError, StdResult, Uint128};
+use cosmwasm_std::{Addr, Deps, Order, StdError, StdResult, Uint128};
 
 use white_whale_std::pool_network::incentive::Flow;
 
@@ -39,24 +39,6 @@ pub fn get_earliest_available_weight_snapshot_for_user(
         .range(deps.storage, None, None, Order::Ascending)
         .take(1) // take only one item, the first item. Since it's being sorted in ascending order, it's the earliest one.
         .collect::<StdResult<Vec<(EpochId, Uint128)>>>()?)
-}
-
-// Deletes all the weight history entries for the given user
-pub fn delete_weight_history_for_user(
-    deps: &mut DepsMut,
-    address: &&Addr,
-) -> Result<(), ContractError> {
-    let address_weight_history_epoch_keys_for_sender = ADDRESS_WEIGHT_HISTORY
-        .prefix(&(*address).clone())
-        .keys(deps.storage, None, None, Order::Ascending)
-        .collect::<StdResult<Vec<u64>>>()?;
-
-    address_weight_history_epoch_keys_for_sender
-        .iter()
-        .for_each(|&epoch_key| {
-            ADDRESS_WEIGHT_HISTORY.remove(deps.storage, (address, epoch_key));
-        });
-    Ok(())
 }
 
 /// Gets the flow asset amount for a given epoch, taking into account the asset history, i.e. flow expansion.
