@@ -11,6 +11,7 @@ upstream.
 |---|---|
 | `white-whale-core/` | The White Whale (Migaloo) AMM contracts with the changes Dungeon runs. Its own Cargo workspace. |
 | `dungeon/` | Contracts written for Dungeon: router and Bitcoin bridge. Its own Cargo workspace. |
+| `terra-pair/` | Pool pair for Terra that prices ampLUNA and boneLUNA at their staking rate. Not deployed. Its own Cargo workspace. |
 | `hyperlane-warp/` | A patch for the native warp route contract of cw-hyperlane, and the upstream commit it applies to. |
 
 ## Deployed 2026-12-11: security audit fixes
@@ -105,6 +106,7 @@ Rust stable with the `wasm32-unknown-unknown` target.
 ```sh
 cd dungeon && cargo test --workspace
 cd white-whale-core && cargo test --workspace
+cd terra-pair && cargo test --workspace
 ```
 
 Release wasm files should be built with the CosmWasm optimizer
@@ -123,6 +125,7 @@ git apply ../hyperlane-warp/warp-native-recipient-length.patch
 | Part | Licence |
 |---|---|
 | `white-whale-core/` | MIT, see `white-whale-core/LICENSE`. `pool-network/` also carries the Terraswap MIT licence in `pool-network/LICENSE`. |
+| `terra-pair/` | MIT, see `terra-pair/LICENSE` and `terra-pair/LICENSE-terraswap`. |
 | `hyperlane-warp/` | cw-hyperlane is Apache-2.0 (declared in its Cargo.toml). |
 | `dungeon/contracts/router` | MIT (declared in its Cargo.toml). |
 | `dungeon/contracts/btc-spv-light-client`, `wbtc-mint`, `bridge-bond`, `dgn-burner` | Apache-2.0, see `dungeon/LICENSE`. |
