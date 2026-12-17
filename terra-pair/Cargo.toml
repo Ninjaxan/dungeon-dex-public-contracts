@@ -6,6 +6,7 @@ resolver = "2"
 
 members = [
     "packages/dungeon-dex-std",
+    "contracts/factory",
     "contracts/pair",
 ]
 

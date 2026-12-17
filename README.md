@@ -11,7 +11,7 @@ upstream.
 |---|---|
 | `white-whale-core/` | The White Whale (Migaloo) AMM contracts with the changes Dungeon runs. Its own Cargo workspace. |
 | `dungeon/` | Contracts written for Dungeon: router and Bitcoin bridge. Its own Cargo workspace. |
-| `terra-pair/` | Pool pair for Terra that prices ampLUNA and boneLUNA at their staking rate. Not deployed. Its own Cargo workspace. |
+| `terra-pair/` | Pool pair for Terra that prices ampLUNA and boneLUNA at their staking rate, and a pool factory that lets anyone open a pool. Not deployed. Its own Cargo workspace. |
 | `hyperlane-warp/` | A patch for the native warp route contract of cw-hyperlane, and the upstream commit it applies to. |
 
 ## Deployed 2026-12-11: security audit fixes

@@ -1,0 +1,34 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "PermissionlessPairPolicyResponse",
+  "type": "object",
+  "required": [
+    "max_total_fee",
+    "min_protocol_fee"
+  ],
+  "properties": {
+    "max_total_fee": {
+      "description": "Maximum aggregate pool fee (protocol + swap + burn) a non-owner may set.",
+      "allOf": [
+        {
+          "$ref": "#/definitions/Decimal"
+        }
+      ]
+    },
+    "min_protocol_fee": {
+      "description": "Minimum protocol fee a non-owner must set.",
+      "allOf": [
+        {
+          "$ref": "#/definitions/Decimal"
+        }
+      ]
+    }
+  },
+  "additionalProperties": false,
+  "definitions": {
+    "Decimal": {
+      "description": "A fixed-point decimal value with 18 fractional digits, i.e. Decimal(1_000_000_000_000_000_000) == 1.0\n\nThe greatest possible value that can be represented is 340282366920938463463.374607431768211455 (which is (2^128 - 1) / 10^18)",
+      "type": "string"
+    }
+  }
+}

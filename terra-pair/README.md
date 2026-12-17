@@ -1,4 +1,14 @@
-# Terra pair with liquid staking rates
+# Terra pair and factory
+
+Two contracts for Terra (phoenix-1), in one workspace:
+
+- **Pool factory 1.3.0**, which lets anyone open a pool. Start with
+  [`contracts/factory/REVIEW.md`](contracts/factory/REVIEW.md).
+- **Pool pair 1.3.12**, which prices liquid staking tokens. Described below.
+
+They are independent: either can be uploaded without the other.
+
+# Pair with liquid staking rates
 
 The Dungeon DEX pool pair (1.3.12) for Terra (phoenix-1). StableSwap pools that hold
 ampLUNA or boneLUNA price them at the exchange rate of their staking hub, so
@@ -37,11 +47,14 @@ cargo test -p dungeon-dex-pair --lib --features osmosis_token_factory
 docker run --rm -v "$(pwd)":/code cosmwasm/optimizer:0.16.0
 ```
 
-The file for Terra is `artifacts/dungeon_dex_pair-terra.wasm`, sha256
-`7a695dfd4577eb51bc58f9e4f184dd4adaa64cf480c80d45a6648868152ca7db`.
+| File for Terra | sha256 |
+|---|---|
+| `artifacts/dungeon_dex_pair-terra.wasm` | `7a695dfd4577eb51bc58f9e4f184dd4adaa64cf480c80d45a6648868152ca7db` |
+| `artifacts/dungeon_dex_factory.wasm` | `7d91065d39562e0cf96e23219de8de80434f455e9e293a2dc2fe549da7932553` |
 
-`tools/wasm-rehearsal` runs that file in the CosmWasm VM with both hubs mocked and checks
-its quotes against an independent solver.
+`tools/wasm-rehearsal` runs the pair file in the CosmWasm VM with both hubs mocked and checks
+its quotes against an independent solver. Its `factory` program upgrades a copy of the live
+Terra factory state and opens pools as a stranger.
 
 ## Licence
 
